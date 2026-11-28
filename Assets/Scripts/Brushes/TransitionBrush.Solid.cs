@@ -108,13 +108,25 @@ namespace TiltBrush
         private static int BodyPointCount(bool pool) =>
             kFrontStart + (pool ? ProfilePoints - DeckPoints : WallPoints) + kBackPoints;
 
+        private static Vector2 PoolDimensions(TransitionFinishSettings finish, float scale)
+        {
+            // A legacy profile had fixed canvas-space dimensions even when the stroke was scaled.
+            float halfInch = 0.5f * UnitsPerInch * scale;
+            float radius = finish.PoolRadiusHalfInches == 0 ? kNoseProjection :
+                ClampPoolCopingRadius(finish.PoolRadiusHalfInches) * halfInch;
+            float depth = finish.PoolDepthHalfInches == 0 ? kCopingWidth :
+                ClampPoolCopingDepth(finish.PoolDepthHalfInches) * halfInch;
+            return new Vector2(radius, depth);
+        }
+
         private static BodyProfile MakeBodyProfile(SurfaceOptions options, float height, float radius,
-            float deckDepth, float tubeRadius, float scale)
+            float deckDepth, float tubeRadius, float scale, Vector2 poolDimensions)
         {
             bool pool = options.Coping == CopingKind.Pool;
             float wallHeight = height - Mathf.Min(tubeRadius, height * 0.5f);
-            return new BodyProfile(new SurfaceProfile(wallHeight, radius, 0f, pool), pool, wallHeight, radius,
-                options.Deck ? deckDepth : 0f, kDeckThickness * scale);
+            var front = new SurfaceProfile(wallHeight, radius, 0f, pool, poolDimensions.x, poolDimensions.y);
+            return new BodyProfile(front, pool, wallHeight, radius, options.Deck ? deckDepth : 0f,
+                kDeckThickness * scale);
         }
 
         private bool GetSolidSweepClosed()
@@ -130,7 +142,8 @@ namespace TiltBrush
                 Quaternion.Angle(m_Stations[0].point.m_Orient, m_Stations[last].point.m_Orient) < 0.1f;
         }
 
-        private void BuildSolidTransition(float floorHeight, SurfaceOptions options, float radius)
+        private void BuildSolidTransition(float floorHeight, SurfaceOptions options, float radius,
+            TransitionFinishSettings finish)
         {
             bool pool = options.Coping == CopingKind.Pool;
             bool steel = options.Coping == CopingKind.Steel;
@@ -158,6 +171,8 @@ namespace TiltBrush
                 (PreviewStartDeckPressure.HasValue || (m_StrokeData != null && HasVariableDeck(m_StrokeData)));
             float tubeRadius = steel ? (m_StrokeData == null ? NewStrokeSteelDiameterHalfInches * 0.5f :
                 SteelDiameterInchesFor(m_StrokeData)) * 0.5f * UnitsPerInch * POINTER_TO_LOCAL : 0f;
+            Vector2 poolDimensions = PoolDimensions(finish, POINTER_TO_LOCAL);
+            Vector4 tileMaterial = options.Tile ? TileMaterial(finish) : Vector4.zero;
             if (m_BodySamples.Length < count * points)
             {
                 Array.Resize(ref m_BodySamples, count * points);
@@ -204,7 +219,7 @@ namespace TiltBrush
                         out frame.TubeRight, out frame.TubeUp);
                 m_SolidStations[station] = frame;
                 var profile = MakeBodyProfile(options, position.y - frame.Floor, radius,
-                    deckDepth * UnitsPerInch * POINTER_TO_LOCAL, tubeRadius, POINTER_TO_LOCAL);
+                    deckDepth * UnitsPerInch * POINTER_TO_LOCAL, tubeRadius, POINTER_TO_LOCAL, poolDimensions);
                 hasDeck |= profile.DeckDepth > 0f;
                 int sample = station * points;
                 float rearDistance = 0f;
@@ -242,7 +257,8 @@ namespace TiltBrush
                     bool rear = edge >= rearStart && edge < rearEnd;
                     bool deck = edge == 0 && hasDeck;
                     bool tile = riding && options.Tile;
-                    Vector3 region = deck ? Vector3.right : tile ? Vector3.zero : Vector3.up;
+                    Vector4 region = deck ? new Vector4(1f, 0f, 0f, 0f) :
+                        tile ? tileMaterial : new Vector4(0f, 1f, 0f, 0f);
                     for (int side = 0; side < 2; side++)
                     {
                         int row = side == 0 ? edge : b;
@@ -332,7 +348,7 @@ namespace TiltBrush
         }
 
         private void SetSolidVertex(int index, Vector3 position, Vector3 along, Vector3 across, Color32 color,
-            Vector2 uv, Vector3 material, bool reverse)
+            Vector2 uv, Vector4 material, bool reverse)
         {
             Vector3 normal = Vector3.Cross(along, across).normalized;
             if (reverse)

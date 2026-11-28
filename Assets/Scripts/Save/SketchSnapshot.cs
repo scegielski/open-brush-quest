@@ -54,6 +54,7 @@ namespace TiltBrush
 
         public TrTransform LastThumbnail_SS { get { return m_LastThumbnail_SS; } }
         internal int FloorHeightHalfInches => m_Metadata.FloorHeightHalfInches;
+        internal int SceneScaleTenths => m_Metadata.SceneScaleTenths;
 
         public string SourceId { set { m_Metadata.SourceId = value; } }
 
@@ -171,6 +172,7 @@ namespace TiltBrush
                 Environment = SceneSettings.m_Instance.CustomEnvironment,
                 SceneTransformInRoomSpace = Coords.AsRoom[App.Instance.m_SceneTransform],
                 FloorHeightHalfInches = App.Scene.FloorHeightHalfInches,
+                SceneScaleTenths = App.Scene.SceneScaleTenths,
                 SourceId =
                     SaveLoadScript.m_Instance.TransferredSourceIdFrom(SaveLoadScript.m_Instance.SceneFile),
                 AssetId = SaveLoadScript.m_Instance.SceneFile.AssetId,

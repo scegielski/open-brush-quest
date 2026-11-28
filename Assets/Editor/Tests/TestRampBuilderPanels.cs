@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Linq;
-using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -13,6 +12,43 @@ namespace TiltBrush
 {
     public class TestRampBuilderPanels
     {
+        [Test]
+        public void SnapSettingsPanelHasIndependentShowGridButton()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SnapSettingsPanel.prefab");
+            var panel = prefab.GetComponent<SnapSettingsPanel>();
+            var fields = new SerializedObject(panel);
+            var grid = (TextActionButton)fields.FindProperty("m_ShowGridButton").objectReferenceValue;
+            var height = (TextActionButton)fields.FindProperty("m_ShowHeightButton").objectReferenceValue;
+            var calibrate = (TextActionButton)fields.FindProperty("m_CalibrationButton").objectReferenceValue;
+
+            Assert.That(grid.m_ButtonLabel, Is.EqualTo("Show Grid"));
+            Assert.That(grid.transform.localPosition.y, Is.EqualTo(height.transform.localPosition.y));
+            Assert.That(grid.transform.localPosition.x,
+                Is.InRange(calibrate.transform.localPosition.x, height.transform.localPosition.x));
+            var call = new SerializedObject(grid).FindProperty("m_Action.m_PersistentCalls.m_Calls").GetArrayElementAtIndex(0);
+            Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
+            Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(nameof(SnapSettingsPanel.ToggleShowGrid)));
+        }
+
+        [Test]
+        public void SnapDefaultsOffWithOneInchFloorGridSpacing()
+        {
+            var owner = new GameObject("Snap settings test");
+            owner.SetActive(false);
+            try
+            {
+                var selection = owner.AddComponent<SelectionManager>();
+                Assert.That(selection.CurrentSnapGridIndex, Is.Zero);
+                Assert.That(selection.CurrentSnapAngleIndex, Is.Zero);
+                Assert.That(selection.ConfiguredSnappingGridSize, Is.EqualTo(TransitionBrush.UnitsPerInch));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+            }
+        }
+
         [Test]
         public void QuestRegistersOneToolsPanelPerModeAndLeavesRemovedPanelsDisabled()
         {
@@ -49,6 +85,11 @@ namespace TiltBrush
                     "SplinePanel", "TransitionSettingsPanel", "ModularCopingPanel", "BrushesPanel_Mobile",
                     "SketchbookPanel_Mobile" })
                     Assert.That(registered.Keys, Does.Contain(retained));
+                foreach (string dock in new[] { "SnapSettingsPanel", "GuideToolsPanel", "LightsPanel" })
+                {
+                    Assert.That(registered[dock].FindPropertyRelative("m_Basic").boolValue, Is.True, dock);
+                    Assert.That(registered[dock].FindPropertyRelative("m_Advanced").boolValue, Is.True, dock);
+                }
             }
             finally
             {
@@ -89,22 +130,86 @@ namespace TiltBrush
             }
         }
 
-        [Test]
-        public void CurveEditKeepsClearanceAboveBrushesWhenDockOffsetsAreRestored()
+        [TestCase("SplinePanel", "AdvancedToolsPanel")]
+        [TestCase("SplinePanel", "ToolsPanel")]
+        [TestCase("SnapSettingsPanel", "AdvancedToolsPanel")]
+        [TestCase("GuideToolsPanel", "AdvancedToolsPanel")]
+        [TestCase("LightsPanel", "AdvancedToolsPanel")]
+        [TestCase("TransitionSettingsPanel", "BrushesPanel_Mobile")]
+        [TestCase("ModularCopingPanel", "BrushesPanel_Mobile")]
+        public void QuestCarouselKeepsClearanceAboveEachFace(string upperName, string lowerName)
         {
-            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SplinePanel.prefab");
-            var brushes = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/BrushesPanel_Mobile.prefab")
-                .GetComponent<BasePanel>();
+            var upperPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"Assets/Prefabs/Panels/{upperName}.prefab");
+            var lowerPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"Assets/Prefabs/Panels/{lowerName}.prefab");
+            GameObject upperInstance = Object.Instantiate(upperPrefab);
+            GameObject lowerInstance = Object.Instantiate(lowerPrefab);
+            try
+            {
+                var upper = upperInstance.GetComponent<BasePanel>();
+                var lower = lowerInstance.GetComponent<BasePanel>();
+                foreach (var panel in new[] { upper, lower })
+                {
+                    InitializeWandAttachment(panel);
+                    panel.m_Fixed = true;
+                    panel.m_WandAttachAngle = 0f;
+                    panel.m_WandAttachYOffset = 0f;
+                    PanelManager.AlignMobileCarouselPanel(panel);
+                }
+
+                Assert.That(upper.m_WandAttachAngle, Is.EqualTo(lower.m_WandAttachAngle));
+                Assert.That(upper.m_WandAttachYOffset_Stable, Is.EqualTo(upper.m_WandAttachYOffset));
+                float centerSpacing = upper.m_WandAttachYOffset - lower.m_WandAttachYOffset;
+                Assert.That(centerSpacing, Is.GreaterThan(upper.m_WandAttachHalfHeight + lower.m_WandAttachHalfHeight));
+                float visibleGap = centerSpacing - HighlightedColliderEdge(upper, above: false) -
+                    HighlightedColliderEdge(lower, above: true);
+                Assert.That(visibleGap, Is.InRange(0.1f, 0.5f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(upperInstance);
+                Object.DestroyImmediate(lowerInstance);
+            }
+        }
+
+        private static void InitializeWandAttachment(BasePanel panel) =>
+            panel.SetInitialWandAttachPlacement(panel.m_WandAttachAngle, panel.m_WandAttachYOffset);
+
+        private static float HighlightedColliderEdge(BasePanel panel, bool above)
+        {
+            var properties = new SerializedObject(panel);
+            var collider = (BoxCollider)properties.FindProperty("m_Collider").objectReferenceValue;
+            float scale = properties.FindProperty("m_GazeHighlightScaleMultiplier").floatValue;
+            return (collider.size.y * 0.5f + (above ? collider.center.y : -collider.center.y)) * scale;
+        }
+
+        [Test]
+        public void FrameTimingReadoutClearsColorPanelAndShowsAppHeadroom()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/ColorPickerPanel.prefab");
             GameObject instance = Object.Instantiate(prefab);
             try
             {
-                var curve = instance.GetComponent<BasePanel>();
-                InitializeWandAttachment(curve);
-                Assert.That(curve.m_WandAttachAngle, Is.EqualTo(brushes.m_WandAttachAngle));
-                Assert.That(curve.m_WandAttachYOffset_Stable, Is.EqualTo(curve.m_WandAttachYOffset));
-                float gap = curve.m_WandAttachYOffset_Stable - brushes.m_WandAttachYOffset -
-                    HighlightedHalfHeight(curve) - HighlightedHalfHeight(brushes);
-                Assert.That(gap, Is.GreaterThan(0.1f));
+                var timing = instance.GetComponentInChildren<CarouselFrameTiming>(true);
+                Assert.That(timing, Is.Not.Null);
+                var text = timing.GetComponent<TMPro.TextMeshPro>();
+                Assert.That(text, Is.Not.Null);
+                Assert.That(text.font, Is.Not.Null);
+                Assert.That(text.transform.parent, Is.EqualTo(instance.transform));
+                Assert.That(timing.GetComponent<Collider>(), Is.Null);
+                Assert.That(text.raycastTarget, Is.False);
+                float bottom = text.rectTransform.localPosition.y +
+                    text.rectTransform.rect.yMin * text.rectTransform.localScale.y;
+                Assert.That(bottom, Is.GreaterThan(HighlightedColliderEdge(
+                    instance.GetComponent<BasePanel>(), above: true)));
+
+                timing.UpdateReadout(4.2f, 2.1f, 72f);
+                Assert.That(text.text, Is.EqualTo("CPU 4.2 ms   GPU 2.1 ms\nApp headroom ~9.7 ms"));
+                timing.UpdateReadout(float.NaN, 12.5f, 90f);
+                Assert.That(text.text, Is.EqualTo("GPU 12.5 ms\nGPU margin ~-1.4 ms"));
+                timing.UpdateReadout(2.5f, 0f, float.NaN);
+                Assert.That(text.text, Is.EqualTo("CPU 2.5 ms\nHeadroom unavailable"));
+                timing.UpdateReadout(0f, float.NaN, 72f);
+                Assert.That(text.text, Is.EqualTo("Frame timing unavailable"));
             }
             finally
             {
@@ -112,69 +217,107 @@ namespace TiltBrush
             }
         }
 
-        private static void InitializeWandAttachment(BasePanel panel) =>
-            typeof(BasePanel).GetMethod("Awake", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(panel, null);
-
-        private static float HighlightedHalfHeight(BasePanel panel)
-        {
-            var properties = new SerializedObject(panel);
-            var collider = (BoxCollider)properties.FindProperty("m_Collider").objectReferenceValue;
-            float scale = properties.FindProperty("m_GazeHighlightScaleMultiplier").floatValue;
-            return Mathf.Max(panel.m_WandAttachHalfHeight, collider.size.y * 0.5f) * scale;
-        }
-
-        [Test]
-        public void AdvancedToolsGridAlignsNativeAndNestedIcons()
+        [TestCase("ToolsPanel")]
+        [TestCase("AdvancedToolsPanel")]
+        public void ToolsGridIncludesSculptInOrder(string prefabName)
         {
             var panel = AssetDatabase.LoadAssetAtPath<GameObject>(
-                "Assets/Prefabs/Panels/AdvancedToolsPanel.prefab");
+                $"Assets/Prefabs/Panels/{prefabName}.prefab");
             var buttons = panel.GetComponentsInChildren<BaseButton>(true);
             var grid = new[]
             {
-                "Button_Draw", "Button_Eraser", "Button_Dropper", "Button_Repaint",
-                "Button_Selection", "Button_Snip", "Button_Join", "TransformPanel",
-                "Guides", "SnapSettings", "Lights", "PluginsScripts",
+                "Button_Draw", "Button_Selection", "Button_Eraser",
+                "SnapSettings", "Guides", "Lights", "Button_Sculpt",
             };
-            const float spacing = 0.44f;
+            const float columnSpacing = 0.36f;
+            const float rowSpacing = 0.44f;
             var iconParent = buttons.Single(button => button.name == "Button_Eraser").transform.parent;
+            var gridButtons = buttons.Where(button => button.transform.parent == iconParent).ToArray();
+            Assert.That(gridButtons.Select(button => button.name), Is.EqualTo(grid));
             for (int slot = 0; slot < grid.Length; ++slot)
             {
                 string name = grid[slot];
-                var button = buttons.Single(item => item.name == name);
+                var button = gridButtons[slot];
                 Assert.That(button.gameObject.activeSelf, Is.True, name);
-                Assert.That(button.transform.parent, Is.EqualTo(iconParent), name);
-                var expected = new Vector3(-0.66f + spacing * (slot % 4), spacing * (1 - slot / 4), 0.05f);
+                var expected = new Vector3(columnSpacing * (slot % 4 - 1.5f), rowSpacing * (0.5f - slot / 4), 0.05f);
                 Assert.That(Vector3.Distance(button.transform.localPosition, expected), Is.LessThan(0.0001f), name);
                 var collider = button.GetComponentInChildren<BoxCollider>();
                 Assert.That(collider, Is.Not.Null, name);
                 var hitSize = Vector3.Scale(collider.size, button.transform.localScale);
-                Assert.That(hitSize.x, Is.LessThan(spacing), name);
-                Assert.That(hitSize.y, Is.LessThan(spacing), name);
+                Assert.That(hitSize.x, Is.LessThan(columnSpacing), name);
+                Assert.That(hitSize.y, Is.LessThan(rowSpacing), name);
             }
         }
 
-        [TestCase("ToolsPanel", -0.22f, 0f)]
-        [TestCase("AdvancedToolsPanel", -0.66f, 0.44f)]
-        public void ToolsDrawButtonStartsDrawing(string prefabName, float x, float y)
+        [TestCase("ToolsPanel", "Draw", "ControllerPadSplineCreate", -0.54f, 0.22f, nameof(RampToolsPanel.StartDrawing))]
+        [TestCase("AdvancedToolsPanel", "Draw", "ControllerPadSplineCreate", -0.54f, 0.22f, nameof(RampToolsPanel.StartDrawing))]
+        [TestCase("ToolsPanel", "Sculpt", "ToolSlabSculpt", 0.18f, -0.22f, nameof(RampToolsPanel.StartSculpting))]
+        [TestCase("AdvancedToolsPanel", "Sculpt", "ToolSlabSculpt", 0.18f, -0.22f, nameof(RampToolsPanel.StartSculpting))]
+        public void ToolsActionButtonStartsTool(string prefabName, string action, string image, float x, float y, string method)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>($"Assets/Prefabs/Panels/{prefabName}.prefab");
             var panel = prefab.GetComponent<RampToolsPanel>();
             Assert.That(panel, Is.Not.Null);
-            var button = prefab.GetComponentsInChildren<TextActionButton>(true).Single(item => item.name == "Button_Draw");
+            var button = prefab.GetComponentsInChildren<ActionButton>(true).Single(item => item.name == $"Button_{action}");
             var eraser = prefab.GetComponentsInChildren<BaseButton>(true).Single(item => item.name == "Button_Eraser");
+            Assert.That(new SerializedObject(panel).FindProperty($"m_{action}Button").objectReferenceValue, Is.EqualTo(button));
             Assert.That(button.gameObject.activeSelf, Is.True);
             Assert.That(button.enabled, Is.True);
-            Assert.That(button.m_ButtonLabel, Is.EqualTo("Draw"));
             Assert.That(button.transform.parent, Is.EqualTo(eraser.transform.parent));
             Assert.That(Vector3.Distance(button.transform.localPosition, new Vector3(x, y, 0.05f)), Is.LessThan(0.0001f));
 
             var serializedButton = new SerializedObject(button);
+            var icon = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{image}.png");
+            Assert.That(icon, Is.Not.Null);
+            Assert.That(serializedButton.FindProperty("m_ButtonTexture").objectReferenceValue, Is.EqualTo(icon));
             var calls = serializedButton.FindProperty("m_Action.m_PersistentCalls.m_Calls");
             Assert.That(calls.arraySize, Is.EqualTo(1));
             var call = calls.GetArrayElementAtIndex(0);
             Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
-            Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(nameof(RampToolsPanel.StartDrawing)));
+            Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(method));
             Assert.That(call.FindPropertyRelative("m_CallState").intValue, Is.EqualTo((int)UnityEngine.Events.UnityEventCallState.RuntimeOnly));
+        }
+
+        [Test]
+        public void SplineActionsUseIconsWithTooltipsAndKeepTheirCallbacks()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SplinePanel.prefab");
+            var panel = prefab.GetComponent<SplinePanel>();
+            var serialized = new SerializedObject(panel);
+            var actions = serialized.FindProperty("m_Actions");
+            var icons = new[]
+            {
+                "SplineEditMoveRotate", "SplineEditAppend", "SplineEditInsert", "SplineEditDelete",
+                "SplineEditDeckDepth", "SplineEditLoopOpen", "SplineEditNewSpline", "SplineEditSelectCurve",
+                "ControllerPadSplineCreate"
+            };
+            Assert.That(actions.arraySize, Is.EqualTo(icons.Length));
+            for (int i = 0; i < icons.Length; ++i)
+            {
+                var button = actions.GetArrayElementAtIndex(i).objectReferenceValue;
+                Assert.That(button, Is.TypeOf<ActionButton>(), icons[i]);
+                var fields = new SerializedObject(button);
+                var texture = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{icons[i]}.png");
+                Assert.That(texture, Is.Not.Null);
+                Assert.That(fields.FindProperty("m_ButtonTexture").objectReferenceValue, Is.EqualTo(texture));
+                Assert.That(fields.FindProperty("m_DescriptionText").stringValue, Is.Not.Empty);
+                Assert.That(fields.FindProperty("m_DescriptionType").intValue, Is.Not.EqualTo(-1));
+                var calls = fields.FindProperty("m_Action.m_PersistentCalls.m_Calls");
+                Assert.That(calls.arraySize, Is.EqualTo(1));
+                var call = calls.GetArrayElementAtIndex(0);
+                Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
+                Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(nameof(SplinePanel.ChooseAction)));
+                Assert.That(call.FindPropertyRelative("m_Arguments.m_IntArgument").intValue, Is.EqualTo(i));
+            }
+            CheckLoopIcon("m_LoopOpenIcon", "SplineEditLoopOpen");
+            CheckLoopIcon("m_LoopClosedIcon", "SplineEditLoopClosed");
+
+            void CheckLoopIcon(string field, string icon)
+            {
+                var texture = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{icon}.png");
+                Assert.That(texture, Is.Not.Null);
+                Assert.That(serialized.FindProperty(field).objectReferenceValue, Is.EqualTo(texture));
+            }
         }
 
         [Test]
@@ -209,6 +352,103 @@ namespace TiltBrush
 
             CheckRow("ChangeSnapGrid", positions);
             CheckRow("ChangeSnapAngle", rotations);
+        }
+
+        [Test]
+        public void BrushSettingsDimensionsAreWiredSeparatelyFromRampOptions()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/TransitionSettingsPanel.prefab");
+            Assert.That(prefab, Is.Not.Null);
+            var panel = prefab.GetComponent<TransitionSettingsPanel>();
+            var serialized = new SerializedObject(panel);
+            var depth = (Transform)serialized.FindProperty("m_DepthControls").objectReferenceValue;
+            var ramp = (Transform)serialized.FindProperty("m_RampControls").objectReferenceValue;
+            var primary = (Transform)serialized.FindProperty("m_PrimaryControls").objectReferenceValue;
+            var context = (Component)serialized.FindProperty("m_ContextLabel").objectReferenceValue;
+            Assert.That(depth.parent, Is.EqualTo(ramp.parent));
+            Assert.That(context.transform.IsChildOf(primary), Is.False);
+            CheckDimensionRow(primary, "m_PrimaryLabel", "m_PrimaryValue",
+                nameof(TransitionSettingsPanel.StepPrimaryDimension));
+            CheckDimensionRow(depth, "m_DepthLabel", "m_DeckDepthValue",
+                nameof(TransitionSettingsPanel.StepDeckDepth));
+            var rows = (Transform)serialized.FindProperty("m_TileRowsControls").objectReferenceValue;
+            CheckButtonActions(rows, 2, nameof(TransitionSettingsPanel.StepTileRows));
+            var color = (Transform)serialized.FindProperty("m_TileColorControls").objectReferenceValue;
+            var swatch = (SpriteRenderer)serialized.FindProperty("m_TileColorSwatch").objectReferenceValue;
+            Assert.That(swatch.transform.IsChildOf(color), Is.True);
+            var colorButtons = color.GetComponentsInChildren<ActionButton>(true);
+            Assert.That(colorButtons.Length, Is.EqualTo(2));
+            CheckButtonAction(colorButtons.Single(button => button.name == "Pick Tile Color"),
+                panel, nameof(TransitionSettingsPanel.PickTileColor));
+            CheckButtonAction(colorButtons.Single(button => button.name == "Reset Tile Color"),
+                panel, nameof(TransitionSettingsPanel.ResetTileColor));
+
+            var popupAsset = (GameObject)serialized.FindProperty("m_TileColorPopup").objectReferenceValue;
+            Assert.That(popupAsset, Is.Not.Null);
+            var popup = popupAsset.GetComponent<DraftColorPickerPopUpWindow>();
+            Assert.That(popup, Is.Not.Null);
+            Assert.That(popupAsset.GetComponents<PopUpWindow>(), Has.Length.EqualTo(1));
+            var controller = popupAsset.GetComponent<ColorController>();
+            Assert.That(controller, Is.Not.Null);
+            Assert.That(controller, Is.Not.InstanceOf<BrushColorController>());
+            Assert.That(popup.ColorPicker, Is.Not.Null);
+            Assert.That(popup.CustomColorPalette, Is.Not.Null);
+            var popupButtons = popup.GetComponentsInChildren<TextActionButton>(true);
+            CheckButtonAction(popupButtons.Single(button => button.name == "Apply"),
+                popup, nameof(DraftColorPickerPopUpWindow.ApplyColor));
+            CheckButtonAction(popupButtons.Single(button => button.name == "Cancel"),
+                popup, nameof(DraftColorPickerPopUpWindow.CancelColor));
+            var materials = (ActionButton)serialized.FindProperty("m_MaterialsButton").objectReferenceValue;
+            CheckButtonActions(materials.transform, 1, nameof(TransitionSettingsPanel.ToggleMaterialsPage));
+            var autoOrient = (TextActionButton)serialized.FindProperty("m_AutoOrientButton").objectReferenceValue;
+            Assert.That(autoOrient.transform.parent, Is.EqualTo(ramp));
+            Assert.That(autoOrient.m_ButtonLabel, Is.EqualTo("Auto Orient: Off"));
+            CheckButtonAction(autoOrient, panel, nameof(TransitionSettingsPanel.ToggleAutoOrient));
+
+            void CheckDimensionRow(Transform row, string labelField, string valueField, string method)
+            {
+                foreach (string field in new[] { labelField, valueField })
+                {
+                    var text = (Component)serialized.FindProperty(field).objectReferenceValue;
+                    Assert.That(text.transform.IsChildOf(row), Is.True, field);
+                }
+                CheckButtonActions(row, 2, method);
+            }
+
+            void CheckButtonActions(Transform root, int count, string method)
+            {
+                var buttons = root.GetComponentsInChildren<ActionButton>(true);
+                Assert.That(buttons.Length, Is.EqualTo(count));
+                foreach (var button in buttons)
+                    CheckButtonAction(button, panel, method);
+            }
+
+            static void CheckButtonAction(ActionButton button, MonoBehaviour target, string method)
+            {
+                var calls = new SerializedObject(button).FindProperty("m_Action.m_PersistentCalls.m_Calls");
+                var call = calls.GetArrayElementAtIndex(0);
+                Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(target));
+                Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(method));
+            }
+        }
+
+        [Test]
+        public void SnapScaleArrowsStepByOneTenth()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SnapSettingsPanel.prefab");
+            var panel = prefab.GetComponent<SnapSettingsPanel>();
+            var properties = new SerializedObject(panel);
+            var value = (TMPro.TextMeshPro)properties.FindProperty("m_SceneScaleValue").objectReferenceValue;
+            Assert.That(value.text, Is.EqualTo("1.0x"));
+            foreach (var (field, direction) in new[] { ("m_SceneScaleDecrease", -1), ("m_SceneScaleIncrease", 1) })
+            {
+                var button = (ActionButton)properties.FindProperty(field).objectReferenceValue;
+                Assert.That(button, Is.Not.Null);
+                var call = new SerializedObject(button).FindProperty("m_Action.m_PersistentCalls.m_Calls").GetArrayElementAtIndex(0);
+                Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
+                Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(nameof(SnapSettingsPanel.StepSceneScale)));
+                Assert.That(call.FindPropertyRelative("m_Arguments.m_IntArgument").intValue, Is.EqualTo(direction));
+            }
         }
 
         [Test]

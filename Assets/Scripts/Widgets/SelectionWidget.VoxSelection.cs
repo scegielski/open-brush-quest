@@ -59,6 +59,7 @@ namespace TiltBrush
 
         protected override void OnUserEndInteracting()
         {
+            HideTransformReadout();
             if (!VoxRegionGrabActive)
             {
                 base.OnUserEndInteracting();

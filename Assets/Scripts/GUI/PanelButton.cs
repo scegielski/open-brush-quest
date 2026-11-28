@@ -53,6 +53,14 @@ namespace TiltBrush
 
         override protected void OnButtonPressed()
         {
+            var panels = PanelManager.m_Instance;
+            if (GetComponentInParent<RampToolsPanel>() != null && panels.IsMobileManagedDock(m_Type))
+            {
+                if (panels.TryToggleMobileUpperToolsPanel(m_Type))
+                    SketchControlsScript.m_Instance.EatGazeObjectInput();
+                return;
+            }
+
             // If we're flagged as 'always spawn', make sure we're hidden and always spawn.
             if (m_AlwaysSpawn)
             {

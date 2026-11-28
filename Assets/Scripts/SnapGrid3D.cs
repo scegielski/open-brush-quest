@@ -45,6 +45,7 @@ public class SnapGrid3D : MonoBehaviour
     private static readonly int kFloorHeight = Shader.PropertyToID("_FloorHeight");
     private const float kFloorViewRadius = 4.5f * App.METERS_TO_UNITS;
     private const float kFloorLineWidth = 0.004f * App.METERS_TO_UNITS;
+    private const int kBothFloorAxes = 3;
 
     public Material material;
     public Color color;
@@ -63,6 +64,18 @@ public class SnapGrid3D : MonoBehaviour
         if (!Application.isPlaying || App.Instance == null || !App.Instance.IsInStateThatAllowsPainting())
             return;
 
+        canvasTransform = App.Scene.ActiveCanvas.transform;
+        float floorHeight = App.Scene.FloorHeightCanvasUnits;
+        float canvasScale = Mathf.Abs(canvasTransform.lossyScale.x);
+
+        if (gridInterval > 0f)
+            RenderSnapPoints(canvasScale, floorHeight);
+        if (SnapSettingsPanel.ShowGrid)
+            RenderFloorGrid(SelectionManager.m_Instance.ConfiguredSnappingGridSize, canvasScale, floorHeight);
+    }
+
+    private void RenderSnapPoints(float canvasScale, float floorHeight)
+    {
         var currentTool = SketchSurfacePanel.m_Instance.ActiveTool;
         if (currentTool is StrokeModificationTool)
         {
@@ -78,9 +91,6 @@ public class SnapGrid3D : MonoBehaviour
             toolTransform = currentTool.transform;
         }
 
-        canvasTransform = App.Scene.ActiveCanvas.transform;
-        float floorHeight = App.Scene.FloorHeightCanvasUnits;
-
         materialProperties ??= new MaterialPropertyBlock();
         materialProperties.SetMatrix(ShaderParam.CanvasToWorldMatrix, canvasTransform.localToWorldMatrix);
         materialProperties.SetMatrix(ShaderParam.WorldToCanvasMatrix, canvasTransform.worldToLocalMatrix);
@@ -92,8 +102,7 @@ public class SnapGrid3D : MonoBehaviour
         materialProperties.SetFloat(ShaderParam.LineWidth, lineWidth);
         materialProperties.SetFloat(ShaderParam.LineLength, lineLength);
         materialProperties.SetFloat(kFloorHeight, floorHeight);
-        materialProperties.SetFloat(ShaderParam.CanvasScale,
-            canvasTransform.lossyScale.x); // Presumed always uniform
+        materialProperties.SetFloat(ShaderParam.CanvasScale, canvasScale);
 
         var lineVertexCount = 6 * 2;
         var starVertexCount = lineVertexCount * 3;
@@ -101,7 +110,6 @@ public class SnapGrid3D : MonoBehaviour
 
         // RenderPrimitives submits the grid through the active render pipeline. OnRenderObject and
         // DrawProceduralNow rely on Camera.current, which is not set reliably while URP renders.
-        float canvasScale = Mathf.Abs(canvasTransform.lossyScale.x);
         float maxGridCount = Mathf.Max(gridCount.x, Mathf.Max(gridCount.y, gridCount.z));
         float boundsSize = gridInterval * (maxGridCount + lineLength + 2f) * canvasScale;
         var renderParams = new RenderParams(material)
@@ -111,17 +119,11 @@ public class SnapGrid3D : MonoBehaviour
             worldBounds = new Bounds(toolTransform.position, Vector3.one * boundsSize),
         };
         Graphics.RenderPrimitives(renderParams, MeshTopology.Triangles, vertexCount);
-
-        RenderFloorGrid(canvasScale, floorHeight);
     }
 
-    private void RenderFloorGrid(float canvasScale, float floorHeight)
+    private void RenderFloorGrid(float spacing, float canvasScale, float floorHeight)
     {
-        var selection = SelectionManager.m_Instance;
-        bool snapX = selection.m_EnableSnapTranslationX;
-        bool snapZ = selection.m_EnableSnapTranslationZ;
-        int axes = (snapX ? 1 : 0) | (snapZ ? 2 : 0);
-        if (axes == 0 || gridInterval <= 0f || canvasScale <= 0f)
+        if (spacing <= 0f || canvasScale <= 0f)
             return;
 
         float halfWidth = kFloorViewRadius / canvasScale;
@@ -130,12 +132,12 @@ public class SnapGrid3D : MonoBehaviour
 
         floorProperties ??= new MaterialPropertyBlock();
         floorProperties.SetMatrix(ShaderParam.CanvasToWorldMatrix, canvasTransform.localToWorldMatrix);
-        floorProperties.SetFloat(ShaderParam.GridInterval, gridInterval);
+        floorProperties.SetFloat(ShaderParam.GridInterval, spacing);
         floorProperties.SetFloat(kFloorHeight, floorHeight);
-        floorProperties.SetFloat(ShaderParam.LineWidth, Mathf.Min(kFloorLineWidth / canvasScale, gridInterval * 0.12f));
+        floorProperties.SetFloat(ShaderParam.LineWidth, Mathf.Min(kFloorLineWidth / canvasScale, spacing * 0.12f));
         float alpha = color.a * 0.54f;
         floorProperties.SetColor(ShaderParam.Color, new Color(color.r * alpha, color.g * alpha, color.b * alpha, alpha));
-        floorProperties.SetVector(kFloorGrid, new Vector4(center.x, center.z, halfWidth, axes));
+        floorProperties.SetVector(kFloorGrid, new Vector4(center.x, center.z, halfWidth, kBothFloorAxes));
 
         float boundsWidth = kFloorViewRadius * (2f * Mathf.Sqrt(2f));
         var renderParams = new RenderParams(material)

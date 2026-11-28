@@ -66,6 +66,25 @@ namespace TiltBrush
             Assert.That(TransitionBrush.FormatFeetAndInches(-14.5f), Is.EqualTo("-1 ft 2.5 in"));
         }
 
+        [TestCase(0, 3, 100)]
+        [TestCase(25, 1, 33)]
+        [TestCase(50, 2, 67)]
+        [TestCase(75, 2, 67)]
+        [TestCase(100, 3, 100)]
+        [TestCase(125, 4, 133)]
+        [TestCase(150, 5, 167)]
+        [TestCase(400, 12, 400)]
+        [TestCase(int.MaxValue, 12, 400)]
+        public void TileRowsResolveLegacyPercentages(int legacyPercent, int rows, int storedPercent)
+        {
+            Assert.That(TransitionBrush.TileRowsForPercent(legacyPercent), Is.EqualTo(rows));
+            Assert.That(TransitionBrush.TilePercentForRows(rows), Is.EqualTo(storedPercent));
+            Assert.That(TransitionBrush.TileRowsForPercent(storedPercent), Is.EqualTo(rows));
+            var finish = TransitionBrush.ClampFinish(new TransitionFinishSettings { TileRepeatPercent = legacyPercent });
+            Assert.That(finish.TileRepeatPercent, Is.EqualTo(storedPercent));
+            Assert.That(finish.TileColor.a, Is.Zero);
+        }
+
         [Test]
         public void HalfInchSettingsRetainLegacyPreferences()
         {
@@ -931,6 +950,10 @@ namespace TiltBrush
         [TestCase("SteelTransition", "Steel Transition", 0, 0f, 0f, 8f, true, 18.5f, true)]
         [TestCase("SteelTransition", "Steel Transition", 0, 0f, 0f, 8f, true, 12.5f, true, -1, false, 0, 13)]
         [TestCase("PoolCoping", "Pool Coping", 15, -10f, 8f - 2.25f * TransitionBrush.UnitsPerInch, 8f, false)]
+        [TestCase("PoolCoping", "Pool Coping", 15, -14f, 8f - 4.5f * TransitionBrush.UnitsPerInch, 8f, false,
+            -1f, false, -1, false, 0, 0, 6, 28)]
+        [TestCase("PoolCoping", "Pool Coping", 15, -14f, 8f - 4.5f * TransitionBrush.UnitsPerInch, 8f, false,
+            -1f, false, -1, false, 0, 0, 6, 28, true)]
         [TestCase("PoolTile", "Pool Tile", 2, 0f, 8f - TransitionBrush.TileBandWidth, 8f, false)]
         [TestCase("SteelCoping", "Steel Coping", 17, -1f, 8f - TransitionBrush.SteelRadius,
             8f + TransitionBrush.SteelRadius, true)]
@@ -942,7 +965,8 @@ namespace TiltBrush
         public void ConstructionBrushAppearsInTheManifestAndDrawsOnlyItsOwnSurfaces(string asset, string name,
             int standaloneRows, float standaloneLeftInches, float minHeight, float maxHeight, bool steel,
             float deckInches = -1f, bool savedDeck = false, int copingOption = -1, bool tileOption = false,
-            int floorHeightHalfInches = 0, int steelDiameterHalfInches = 0)
+            int floorHeightHalfInches = 0, int steelDiameterHalfInches = 0,
+            int poolRadiusHalfInches = 0, int poolDepthHalfInches = 0, bool savedPool = false)
         {
             var descriptor = AssetDatabase.LoadAssetAtPath<BrushDescriptor>(
                 $"Assets/Resources/Brushes/Basic/Transition/{asset}.asset");
@@ -972,11 +996,34 @@ namespace TiltBrush
                 var start = TrTransform.T(Vector3.up * 8f);
                 LogAssert.Expect(LogType.Error,
                     "Instantiating mesh due to calling MeshFilter.mesh during edit mode. This will leak meshes. Please use MeshFilter.sharedMesh instead.");
-                var brush = BaseBrushScript.Create(parent.transform, start, descriptor, Color.gray, 6f);
+                float size = poolRadiusHalfInches > 0
+                    ? poolRadiusHalfInches * 0.5f * TransitionBrush.UnitsPerInch : 6f;
+                var brush = BaseBrushScript.Create(parent.transform, start, descriptor, Color.gray, size);
                 if (steelDiameterHalfInches > 0 && !savedDeck)
                     ((TransitionBrush)brush).NewStrokeSteelDiameterHalfInches = steelDiameterHalfInches;
                 var end = TrTransform.T(new Vector3(0f, 8f, 10f));
                 float pressure = 1f;
+                if (poolDepthHalfInches > 0)
+                {
+                    if (savedPool)
+                    {
+                        var data = new StrokeData
+                        {
+                            m_Flags = TransitionBrush.FlagsWithPoolCopingDimensions(
+                                SketchMemoryScript.StrokeFlags.SplineAutoOrient, poolDepthHalfInches),
+                            m_BrushSize = size,
+                            m_BrushScale = 1f
+                        };
+                        Assert.That(data.m_Flags.HasFlag(SketchMemoryScript.StrokeFlags.SplineAutoOrient));
+                        Assert.That(TransitionBrush.PoolCopingRadiusHalfInchesFor(data), Is.EqualTo(poolRadiusHalfInches));
+                        Assert.That(TransitionBrush.PoolCopingDepthHalfInchesFor(data), Is.EqualTo(poolDepthHalfInches));
+                        brush.SetStrokeData(data);
+                    }
+                    else
+                    {
+                        ((TransitionBrush)brush).NewStrokePoolCopingDepthHalfInches = poolDepthHalfInches;
+                    }
+                }
                 if (savedDeck)
                 {
                     pressure = TransitionBrush.EncodeDeckDepth(deckInches);
@@ -1015,6 +1062,9 @@ namespace TiltBrush
                     Assert.That(mesh.vertexCount, Is.EqualTo(2 * standaloneRows));
                     Assert.That(mesh.bounds.min.x,
                         Is.EqualTo(standaloneLeftInches * TransitionBrush.UnitsPerInch).Within(1e-5f));
+                    if (poolRadiusHalfInches > 0)
+                        Assert.That(mesh.bounds.max.x,
+                            Is.EqualTo(poolRadiusHalfInches * 0.5f * TransitionBrush.UnitsPerInch).Within(1e-5f));
                 }
                 Assert.That(mesh.bounds.min.y, Is.EqualTo(minHeight).Within(1e-5f));
                 Assert.That(mesh.bounds.max.y, Is.EqualTo(maxHeight).Within(1e-5f));

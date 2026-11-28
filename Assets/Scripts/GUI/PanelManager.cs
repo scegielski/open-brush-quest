@@ -210,12 +210,18 @@ namespace TiltBrush
                 return false;
             }
 
+            if (m_UseMobileRampCarousel && IsMobileBrushSettingsPanel(type))
+                type = m_MobileBrushSettingsPanel;
+
             PanelData panel = m_AllPanels.Find(p => p.m_Panel.Type == type &&
                 p.m_Panel.m_Fixed && p.AvailableInCurrentMode);
             if (panel == null)
             {
                 return false;
             }
+
+            if (m_UseMobileRampCarousel && IsMobileUpperToolsPanel(type))
+                SelectMobileUpperToolsPanel(type);
 
             float angle = Mathf.DeltaAngle(m_WandPanelsOriginAngle, -panel.m_Panel.m_WandAttachAngle);
             m_WandPanelsRotationVelocity = 0.0f;
@@ -317,6 +323,9 @@ namespace TiltBrush
         private bool m_IntroSketchbookMode;
         private bool m_FirstSketchLoad = true;
         private PanelAvailabilityMode m_PanelAvailabilityMode;
+        private bool m_UseMobileRampCarousel;
+        private BasePanel.PanelType m_MobileUpperToolsPanel = BasePanel.PanelType.Spline;
+        private BasePanel.PanelType m_MobileBrushSettingsPanel = BasePanel.PanelType.TransitionSettings;
 
         public Color PanelHighlightActiveColor
         {
@@ -465,6 +474,8 @@ namespace TiltBrush
             }
 
             PanelAvailabilityMode previousMode = m_PanelAvailabilityMode;
+            if (m_AllPanels != null && mode != PanelAvailabilityMode.Advanced)
+                RestoreMobileSplineSlot();
             m_PanelAvailabilityMode = mode;
             if (m_AllPanels == null)
             {
@@ -473,6 +484,10 @@ namespace TiltBrush
             bool restoreAvailablePanels = IsTemporaryPanelAvailabilityMode(previousMode);
             for (int i = 0; i < m_AllPanels.Count; ++i)
             {
+                // The mobile dock is shown by RefreshPanelsForAnimations.
+                if (IsMobileManagedDock(m_AllPanels[i].m_Panel.Type))
+                    continue;
+
                 if (!m_AllPanels[i].AvailableInCurrentMode)
                 {
                     _DismissPanelInternal(i, false);
@@ -529,7 +544,8 @@ namespace TiltBrush
                 type == BasePanel.PanelType.Camera || type == BasePanel.PanelType.MemoryWarning ||
                 type == BasePanel.PanelType.Multiplayer || type == BasePanel.PanelType.QuillLibrary ||
                 type == BasePanel.PanelType.Spline || type == BasePanel.PanelType.TransitionSettings ||
-                type == BasePanel.PanelType.ModularCoping;
+                type == BasePanel.PanelType.ModularCoping ||
+                (m_UseMobileRampCarousel && IsMobileUpperToolsPanel(type));
         }
 
         // Core panels are those that exist in the basic mode experience.  Practically, those that
@@ -550,6 +566,9 @@ namespace TiltBrush
 
         void OnDestroy()
         {
+            if (m_UseMobileRampCarousel && App.Instance != null)
+                App.Switchboard.ToolChanged -= RefreshMobileDrawingPanelVisibility;
+
             if (MultiplayerManager.m_Instance != null)
             {
                 MultiplayerManager.m_Instance.StateUpdated -= OnMultiplayerStateUpdated;
@@ -574,6 +593,7 @@ namespace TiltBrush
             m_MasterScale = 0.0f;
             m_StandardScale = 1.0f;
             m_SketchbookScale = 0.0f;
+            m_UseMobileRampCarousel = App.Config.IsMobileHardware && App.Config.m_SdkMode == SdkMode.UnityXR;
 
             // Start with advanced panels off.
             m_PanelAvailabilityMode = PlayerPrefs.GetInt(kPlayerPrefAdvancedMode, kDefaultAdvancedMode) == 1
@@ -657,6 +677,9 @@ namespace TiltBrush
 
             TintWandPaneVisuals(true);
 
+            if (m_UseMobileRampCarousel)
+                App.Switchboard.ToolChanged += RefreshMobileDrawingPanelVisibility;
+
             if (MultiplayerManager.m_Instance != null)
             {
                 MultiplayerManager.m_Instance.StateUpdated += OnMultiplayerStateUpdated;
@@ -697,7 +720,7 @@ namespace TiltBrush
                     p.m_Fixed = p.BeginFixed;
                     // Use defaults for the rest of the attributes.
                 }
-                if (App.Config.IsMobileHardware)
+                if (m_UseMobileRampCarousel)
                     AlignMobileCarouselPanel(p);
 
                 // Package this panel up with metadata.
@@ -775,8 +798,35 @@ namespace TiltBrush
 
         internal static void AlignMobileCarouselPanel(BasePanel panel)
         {
-            if (panel.Type is not (BasePanel.PanelType.Color or BasePanel.PanelType.Brush or BasePanel.PanelType.BrushMobile or
-                BasePanel.PanelType.ToolsBasic or BasePanel.PanelType.ToolsAdvanced))
+            if (IsMobileUpperToolsPanel(panel.Type))
+            {
+                // Set each panel close to Tools while allowing for its own height.
+                float height = panel.Type switch
+                {
+                    BasePanel.PanelType.SnapSettings => 3.55f,
+                    BasePanel.PanelType.GuideTools => 2.25f,
+                    BasePanel.PanelType.Lights => 2.8f,
+                    _ => 2.9f,
+                };
+                panel.SetInitialWandAttachPlacement(240f, height);
+                panel.AttachToWand();
+                panel.ResetPanelToInitialPosition();
+                return;
+            }
+            if (IsMobileBrushesPanel(panel.Type) || IsMobileBrushSettingsPanel(panel.Type))
+            {
+                float height = panel.Type switch
+                {
+                    BasePanel.PanelType.TransitionSettings => 3.65f,
+                    BasePanel.PanelType.ModularCoping => 3.05f,
+                    _ => 0f,
+                };
+                panel.SetInitialWandAttachPlacement(120f, height);
+                panel.AttachToWand();
+                panel.ResetPanelToInitialPosition();
+                return;
+            }
+            if (panel.Type is not (BasePanel.PanelType.Color or BasePanel.PanelType.ToolsBasic or BasePanel.PanelType.ToolsAdvanced))
                 return;
 
             // An older saved dock can put two main panels on the same face or at different heights.
@@ -784,6 +834,95 @@ namespace TiltBrush
             panel.SetInitialWandAttachHeight(0f);
             if (panel.m_Fixed)
                 panel.ResetPanelToInitialPosition();
+        }
+
+        private static bool IsMobileUpperToolsPanel(BasePanel.PanelType type) =>
+            type is BasePanel.PanelType.Spline or BasePanel.PanelType.SnapSettings or
+                BasePanel.PanelType.GuideTools or BasePanel.PanelType.Lights;
+
+        private static bool HasUpperToolControls =>
+            SketchSurfacePanel.m_Instance?.ActiveTool is FreePaintTool or SlabSculptTool;
+
+        private static bool IsMobileBrushesPanel(BasePanel.PanelType type) =>
+            type is BasePanel.PanelType.Brush or BasePanel.PanelType.BrushMobile;
+
+        private static bool IsMobileBrushSettingsPanel(BasePanel.PanelType type) =>
+            type is BasePanel.PanelType.TransitionSettings or BasePanel.PanelType.ModularCoping;
+
+        internal bool IsMobileManagedDock(BasePanel.PanelType type) =>
+            m_UseMobileRampCarousel &&
+            (IsMobileUpperToolsPanel(type) || IsMobileBrushesPanel(type) || IsMobileBrushSettingsPanel(type));
+
+        private bool IsFixedPanelVisibleInLayout(PanelData data)
+        {
+            if (!data.AvailableInCurrentMode || !m_UseMobileRampCarousel)
+                return data.AvailableInCurrentMode;
+
+            var type = data.m_Panel.Type;
+            if (IsMobileUpperToolsPanel(type))
+                return type == m_MobileUpperToolsPanel && (type != BasePanel.PanelType.Spline || HasUpperToolControls);
+            return !IsMobileBrushSettingsPanel(type) || type == m_MobileBrushSettingsPanel;
+        }
+
+        private void RefreshMobileDrawingPanelVisibility()
+        {
+            if (m_MobileUpperToolsPanel != BasePanel.PanelType.Spline)
+                return;
+
+            if (!HasUpperToolControls)
+                ResetMobileSlotPanel(BasePanel.PanelType.Spline);
+            RefreshPanelsForAnimations();
+            OrderPanes();
+        }
+
+        internal void SetMobileModularCoping(bool active)
+        {
+            var type = active ? BasePanel.PanelType.ModularCoping : BasePanel.PanelType.TransitionSettings;
+            if (!m_UseMobileRampCarousel || m_MobileBrushSettingsPanel == type)
+                return;
+
+            ResetMobileSlotPanel(m_MobileBrushSettingsPanel);
+            m_MobileBrushSettingsPanel = type;
+            RefreshPanelsForAnimations();
+            OrderPanes();
+            App.Switchboard.TriggerPanelDismissed();
+        }
+
+        internal bool TryToggleMobileUpperToolsPanel(BasePanel.PanelType type)
+        {
+            if (!m_UseMobileRampCarousel || !IsMobileUpperToolsPanel(type) || type == BasePanel.PanelType.Spline)
+                return false;
+
+            return TryFocusWandPanel(m_MobileUpperToolsPanel == type ? BasePanel.PanelType.Spline : type);
+        }
+
+        internal void RestoreMobileSplineSlot()
+        {
+            if (m_UseMobileRampCarousel)
+                SelectMobileUpperToolsPanel(BasePanel.PanelType.Spline);
+        }
+
+        private void SelectMobileUpperToolsPanel(BasePanel.PanelType type)
+        {
+            if (m_MobileUpperToolsPanel == type)
+                return;
+
+            ResetMobileSlotPanel(m_MobileUpperToolsPanel);
+            m_MobileUpperToolsPanel = type;
+            RefreshPanelsForAnimations();
+            OrderPanes();
+            App.Switchboard.TriggerPanelDismissed();
+        }
+
+        private void ResetMobileSlotPanel(BasePanel.PanelType type)
+        {
+            var previous = m_AllPanels.Find(p => p.m_Panel.Type == type && p.AvailableInCurrentMode);
+            if (previous == null)
+                return;
+
+            previous.m_Panel.ResetPanel();
+            previous.m_Panel.OnWidgetHide();
+            previous.m_RestoreFlag = false;
         }
 
         public void ResetPanel(int index)
@@ -881,7 +1020,11 @@ namespace TiltBrush
             for (int i = 0; i < m_AllPanels.Count; ++i)
             {
                 BasePanel panel = m_AllPanels[i].m_Panel;
-                if (!IsPanelUnique(panel.Type))
+                if (IsMobileManagedDock(panel.Type) && m_AllPanels[i].m_Widget != null)
+                {
+                    m_AllPanels[i].m_Widget.ForceVisibleForInit();
+                }
+                else if (!IsPanelUnique(panel.Type))
                 {
                     PanelWidget widget = m_AllPanels[i].m_Widget;
                     if (AdvancedModeActive() != panel.AdvancedModePanel)
@@ -989,7 +1132,7 @@ namespace TiltBrush
                 for (int i = 0; i < m_AllPanels.Count; ++i)
                 {
                     BasePanel panel = m_AllPanels[i].m_Panel;
-                    if (IsPanelUnique(panel.Type))
+                    if (IsPanelUnique(panel.Type) || IsMobileManagedDock(panel.Type))
                     {
                         continue;
                     }
@@ -1011,7 +1154,7 @@ namespace TiltBrush
                 for (int i = 0; i < m_AllPanels.Count; ++i)
                 {
                     BasePanel panel = m_AllPanels[i].m_Panel;
-                    if (IsPanelUnique(panel.Type))
+                    if (IsPanelUnique(panel.Type) || IsMobileManagedDock(panel.Type))
                     {
                         continue;
                     }
@@ -1038,7 +1181,7 @@ namespace TiltBrush
             // Enable emitters on fixed panels that are showing up.
             foreach (PanelData p in GetFixedPanels())
             {
-                if (!p.AvailableInCurrentMode)
+                if (!IsFixedPanelVisibleInLayout(p))
                 {
                     continue;
                 }
@@ -1351,17 +1494,24 @@ namespace TiltBrush
 
         public void ResetWandPanelsConfiguration()
         {
+            RestoreMobileSplineSlot();
             foreach (PanelData data in m_AllPanels)
             {
                 BasePanel panel = data.m_Panel;
-                if (!data.AvailableInCurrentMode || (!panel.gameObject.activeSelf && !panel.BeginFixed))
+                bool managedDock = IsMobileManagedDock(panel.Type);
+                bool startsDocked = panel.BeginFixed || managedDock;
+                if (!data.AvailableInCurrentMode || (!panel.gameObject.activeSelf && !startsDocked))
                     continue;
 
                 panel.ResetPanel();
-                if (panel.BeginFixed)
+                if (startsDocked)
                 {
                     panel.ResetPanelToInitialPosition();
-                    if (m_PanelsState == PanelsState.Visible || m_PanelsState == PanelsState.Entering)
+                    if (managedDock)
+                    {
+                        data.m_Widget?.ForceVisibleForInit();
+                    }
+                    else if (m_PanelsState == PanelsState.Visible || m_PanelsState == PanelsState.Entering)
                     {
                         panel.gameObject.SetActive(true);
                         data.m_Widget?.Show(true, bPlayAudio: false);
@@ -1663,6 +1813,10 @@ namespace TiltBrush
                 {
                     break;
                 }
+                else if (IsMobileManagedDock(scootPanel.Type))
+                {
+                    return false;
+                }
                 else
                 {
                     // Pay it forward.
@@ -1713,6 +1867,10 @@ namespace TiltBrush
                 {
                     break;
                 }
+                else if (IsMobileManagedDock(scootPanel.Type))
+                {
+                    return false;
+                }
                 else
                 {
                     // Pay it forward.
@@ -1757,6 +1915,11 @@ namespace TiltBrush
                 float bottomLimit = m_WandPaneMinY + m_WandPaneHeightOffset;
                 float top = topPanel.m_WandAttachYOffset_Target + topPanel.m_WandAttachHalfHeight;
                 float bottom = bottomPanel.m_WandAttachYOffset_Target - bottomPanel.m_WandAttachHalfHeight;
+                // Permanent panels may extend beyond the area used to place grabbed panels.
+                if (IsMobileManagedDock(topPanel.Type))
+                    topLimit = Mathf.Max(topLimit, top);
+                if (IsMobileManagedDock(bottomPanel.Type))
+                    bottomLimit = Mathf.Min(bottomLimit, bottom);
                 if (top <= topLimit && bottom >= bottomLimit) { continue; }
 
                 // Add up the amount of gap between all the panels.
@@ -1797,6 +1960,8 @@ namespace TiltBrush
                     for (int i = pane.orderedPanelList.Count - 1; i >= 0; --i)
                     {
                         var panel = pane.orderedPanelList[i];
+                        if (IsMobileManagedDock(panel.Type))
+                            break;
                         float newTarget = nextBottom + panel.m_WandAttachHalfHeight;
                         if (newTarget > panel.m_WandAttachYOffset_Target)
                         {
@@ -1831,6 +1996,8 @@ namespace TiltBrush
                     for (int i = 0; i < pane.orderedPanelList.Count; ++i)
                     {
                         var panel = pane.orderedPanelList[i];
+                        if (IsMobileManagedDock(panel.Type))
+                            break;
                         float newTarget = nextTop - panel.m_WandAttachHalfHeight;
                         if (newTarget < panel.m_WandAttachYOffset_Target)
                         {
@@ -2267,7 +2434,7 @@ namespace TiltBrush
             bool bStandardActive = fStandardScale > 0.0f;
             foreach (PanelData p in GetFixedPanels())
             {
-                if (p.AvailableInCurrentMode)
+                if (IsFixedPanelVisibleInLayout(p))
                 {
                     bool adminInViewOnly = IsAdminPanel(p.m_Panel.Type) &&
                         m_PanelAvailabilityMode == PanelAvailabilityMode.ViewOnly;
@@ -2538,7 +2705,7 @@ namespace TiltBrush
                 }
 
                 // Don't need to sort panels that aren't available in this mode.
-                if (!p.AvailableInCurrentMode)
+                if (!IsFixedPanelVisibleInLayout(p))
                 {
                     continue;
                 }
@@ -2614,6 +2781,12 @@ namespace TiltBrush
 
         public void OpenPanel(BasePanel.PanelType type, TrTransform trSpawnXf, bool forced = false)
         {
+            if (IsMobileManagedDock(type))
+            {
+                TryFocusWandPanel(type);
+                return;
+            }
+
             if ((type != BasePanel.PanelType.SketchSurface
                 && type != BasePanel.PanelType.Color
                 && type != BasePanel.PanelType.Brush) || forced)
@@ -2651,6 +2824,13 @@ namespace TiltBrush
         // Used by API
         public void HidePanel(BasePanel.PanelType panelType)
         {
+            if (IsMobileManagedDock(panelType))
+            {
+                if (m_MobileUpperToolsPanel == panelType)
+                    RestoreMobileSplineSlot();
+                return;
+            }
+
             for (int i = 0; i < m_AllPanels.Count; ++i)
             {
                 if (m_AllPanels[i].m_Panel.Type == panelType)
@@ -2679,6 +2859,12 @@ namespace TiltBrush
 
         public void DismissNonCorePanel(BasePanel.PanelType type)
         {
+            if (IsMobileManagedDock(type))
+            {
+                HidePanel(type);
+                return;
+            }
+
             Debug.AssertFormat(!IsPanelCore(type), "DismissNonCorePanel called on Core Panel.");
             for (int i = 0; i < m_AllPanels.Count; ++i)
             {
@@ -2718,6 +2904,16 @@ namespace TiltBrush
                 if (m_AllPanels[i].m_Widget)
                 {
                     bool bGameObjectEnabled = m_AllPanels[i].m_Panel.gameObject.activeSelf;
+                    if (IsMobileManagedDock(m_AllPanels[i].m_Panel.Type))
+                    {
+                        if (bGameObjectEnabled)
+                        {
+                            m_AllPanels[i].m_Panel.ResetPanel();
+                            m_AllPanels[i].m_Panel.OnWidgetHide();
+                        }
+                        continue;
+                    }
+
                     m_AllPanels[i].m_RestoreFlag = bGameObjectEnabled;
 
                     // We don't need to do all this if the panel gameobject isn't enabled.
@@ -2785,6 +2981,9 @@ namespace TiltBrush
 
         public void DetachPanelFromWand(BasePanel.PanelType type, TrTransform tr)
         {
+            if (IsMobileManagedDock(type))
+                return;
+
             var panel = GetPanelByType(type);
             panel.DetachFromWand(tr);
         }

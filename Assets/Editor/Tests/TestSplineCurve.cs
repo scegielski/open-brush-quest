@@ -264,6 +264,27 @@ namespace TiltBrush
                 p.translation.z >= 0 && p.translation.z <= 1), Is.True);
         }
 
+        [Test]
+        public void TransitionFinishSurvivesStrokeCopyAndJson()
+        {
+            var finish = new TransitionFinishSettings
+            {
+                PoolRadiusHalfInches = 7,
+                PoolDepthHalfInches = 22,
+                TileRepeatPercent = 125,
+                TileColor = new Color32(44, 183, 226, 255),
+            };
+            var stroke = new Stroke
+            {
+                m_ControlPoints = Array.Empty<PointerManager.ControlPoint>(),
+                m_TransitionFinish = finish,
+            };
+
+            Assert.That(new StrokeData(stroke).m_TransitionFinish, Is.EqualTo(finish));
+            var decoded = JsonUtility.FromJson<Stroke>(JsonUtility.ToJson(stroke));
+            Assert.That(decoded.m_TransitionFinish, Is.EqualTo(finish));
+        }
+
         [TestCase(false, false, false)]
         [TestCase(true, false, false)]
         [TestCase(false, true, false)]
@@ -324,8 +345,32 @@ namespace TiltBrush
                     }).ToArray()
                 };
                 if (!legacy)
+                {
                     stroke.m_Flags = TransitionBrush.FlagsWithSteelDiameter(stroke.m_Flags, 13);
-                var ordinaryStroke = new StrokeData(stroke) { m_SplineKnotCount = 0, m_SplineControlPoints = null };
+                    stroke.m_TransitionFinish = new TransitionFinishSettings
+                    {
+                        PoolRadiusHalfInches = 9,
+                        PoolDepthHalfInches = 29,
+                        TileRepeatPercent = 175,
+                        TileColor = new Color32(23, 139, 61, 255),
+                    };
+                }
+                var ordinaryStroke = new StrokeData(stroke)
+                {
+                    m_SplineKnotCount = 0,
+                    m_SplineControlPoints = null,
+                    m_TransitionFinish = default,
+                    m_SlabDimensions = new SlabDimensions { WidthHalfInches = 103, GridHalfInches = 13 },
+                    m_SlabSculpt = new SlabSculptData
+                    {
+                        Rows = 2,
+                        Columns = 3,
+                        Heights = new[] { 0f, 0.125f, -0.5f, 0.375f, 0f, -1.25f },
+                    },
+                };
+                var slabCopy = new StrokeData(ordinaryStroke);
+                Assert.That(slabCopy.m_SlabSculpt.Heights, Is.Not.SameAs(ordinaryStroke.m_SlabSculpt.Heights));
+                Assert.That(slabCopy.m_SlabSculpt.Heights, Is.EqualTo(ordinaryStroke.m_SlabSculpt.Heights));
                 var snapshots = new[]
                 {
                     new SketchWriter.AdjustedMemoryBrushStroke { strokeData = stroke, adjustedStrokeFlags = stroke.m_Flags },
@@ -350,6 +395,13 @@ namespace TiltBrush
                 Assert.That(loaded[0].m_SplineControlPoints == null, Is.EqualTo(legacy));
                 Assert.That(loaded[0].m_BrushGuid, Is.EqualTo(stroke.m_BrushGuid));
                 Assert.That(loaded[0].m_Flags, Is.EqualTo(stroke.m_Flags));
+                Assert.That(loaded[0].m_TransitionFinish, Is.EqualTo(stroke.m_TransitionFinish));
+                Assert.That(loaded[1].m_TransitionFinish, Is.EqualTo(default(TransitionFinishSettings)));
+                Assert.That(loaded[0].m_SlabSculpt, Is.Null);
+                Assert.That(loaded[1].m_SlabDimensions, Is.EqualTo(ordinaryStroke.m_SlabDimensions));
+                Assert.That(loaded[1].m_SlabSculpt.Rows, Is.EqualTo(2));
+                Assert.That(loaded[1].m_SlabSculpt.Columns, Is.EqualTo(3));
+                Assert.That(loaded[1].m_SlabSculpt.Heights, Is.EqualTo(ordinaryStroke.m_SlabSculpt.Heights));
                 Assert.That(TransitionBrush.SteelDiameterInchesFor(loaded[0]), Is.EqualTo(legacy ? 2f : 6.5f));
                 Assert.That(SplineCurve.AutoOrients(loaded[0]), Is.EqualTo(!legacy));
                 Assert.That(loaded[0].m_BrushSize, Is.EqualTo(stroke.m_BrushSize));
@@ -431,7 +483,7 @@ namespace TiltBrush
         }
 
         [Test]
-        public void SplinePanelBindsEveryActionInOneGridWithoutTooltips()
+        public void SplinePanelKeepsEveryActionInThreeColumns()
         {
             var prefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SplinePanel.prefab");
             var panel = prefab.GetComponent<SplinePanel>();
@@ -450,28 +502,20 @@ namespace TiltBrush
                 (FreePaintTool.SplineAction.Delete, "Delete Point"),
                 (FreePaintTool.SplineAction.DeckDepth, "Deck Depth"),
                 (FreePaintTool.SplineAction.ToggleLoop, "Loop: Open"),
-                (FreePaintTool.SplineAction.ToggleAutoOrient, "Auto Orient: Off"),
             };
             Assert.That(actions.arraySize, Is.EqualTo(grid.Length));
             for (int slot = 0; slot < grid.Length; ++slot)
             {
                 var (action, label) = grid[slot];
                 int index = (int)action;
-                var button = (TextActionButton)actions.GetArrayElementAtIndex(index).objectReferenceValue;
-                Assert.That(button.m_ButtonLabel, Is.EqualTo(label));
+                var button = (ActionButton)actions.GetArrayElementAtIndex(index).objectReferenceValue;
+                Assert.That(button, Is.Not.Null, label);
                 Assert.That(button.gameObject.activeSelf, Is.True, label);
                 Assert.That(button.transform.IsChildOf(panel.transform), Is.True, label);
-                var position = new Vector3(slot % 2 == 0 ? -0.63f : 0.63f, 0.84f - (slot / 2) * 0.42f, -0.11f);
+                const float spacing = 0.63f;
+                var position = new Vector3(spacing * (slot % 3 - 1), spacing * (1 - slot / 3), -0.11f);
                 Assert.That(Vector3.Distance(button.transform.localPosition, position), Is.LessThan(0.0001f), label);
-                Assert.That(button.transform.localScale, Is.EqualTo(new Vector3(1.25f, 1.25f, 1f)), label);
-                var serializedButton = new UnityEditor.SerializedObject(button);
-                var descriptionType = serializedButton.FindProperty("m_DescriptionType");
-                Assert.That(descriptionType.enumNames[descriptionType.enumValueIndex], Is.EqualTo(nameof(DescriptionType.None)), label);
-                var calls = serializedButton.FindProperty("m_Action.m_PersistentCalls.m_Calls");
-                var call = calls.GetArrayElementAtIndex(0);
-                Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
-                Assert.That(call.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(nameof(SplinePanel.ChooseAction)));
-                Assert.That(call.FindPropertyRelative("m_Arguments.m_IntArgument").intValue, Is.EqualTo(index));
+                Assert.That(button.transform.localScale, Is.EqualTo(Vector3.one * 0.38f), label);
             }
         }
 
@@ -489,6 +533,29 @@ namespace TiltBrush
                 var tool = (BaseTool)owner.AddComponent(component);
                 tool.m_Type = type;
                 Assert.That(SketchSurfacePanel.IsSplineFinishingTool(tool), Is.EqualTo(finishesSpline));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(owner);
+            }
+        }
+
+        [Test]
+        public void SplineToolStartsInDrawModeAndRestoresItWhenTheSketchClears()
+        {
+            var owner = new GameObject("Spline draw default test");
+            owner.SetActive(false);
+            try
+            {
+                var tool = owner.AddComponent<FreePaintTool>();
+                Assert.That(tool.IsSplineActionSelected(FreePaintTool.SplineAction.Draw), Is.True);
+
+                const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+                var toolType = typeof(FreePaintTool);
+                toolType.GetField("m_SplineAction", members).SetValue(tool, FreePaintTool.SplineAction.MoveAndRotate);
+                toolType.GetMethod("OnSplineSketchClearing", members).Invoke(tool, null);
+
+                Assert.That(tool.IsSplineActionSelected(FreePaintTool.SplineAction.Draw), Is.True);
             }
             finally
             {

@@ -550,6 +550,7 @@ namespace TiltBrush
             if (error == null && !selectedOnly)
             {
                 App.Scene.MarkFloorHeightSaved(snapshot.FloorHeightHalfInches);
+                App.Scene.MarkSceneScaleSaved(snapshot.SceneScaleTenths);
                 SketchMemoryScript.m_Instance.SetLastOperationStackCount(
                     snapshot.UnrecordedChangesRevision);
                 SketchMemoryScript.m_Instance.InitialSketchTransform = App.Scene.Pose;
@@ -758,6 +759,7 @@ namespace TiltBrush
                         jsonData.SceneTransformInRoomSpace);
                     var controls = SketchControlsScript.m_Instance;
                     controls.SetGridCalibration(false);
+                    App.Scene.RestoreSceneScale(jsonData.SceneScaleTenths);
                     App.Scene.Pose = controls.GetRoomResetPose(jsonData.SceneTransformInRoomSpace);
                     App.Scene.ResetLayers(true);
                     LastThumbnail_SS = jsonData.SceneTransformInRoomSpace.inverse *

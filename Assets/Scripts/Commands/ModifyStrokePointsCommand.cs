@@ -32,6 +32,10 @@ namespace TiltBrush
         private SketchMemoryScript.StrokeFlags m_EndFlags;
         private float m_StartBrushSize;
         private float m_EndBrushSize;
+        private TransitionFinishSettings m_StartFinish;
+        private TransitionFinishSettings m_EndFinish;
+        private SlabDimensions m_StartSlabDimensions;
+        private SlabDimensions m_EndSlabDimensions;
         private bool m_UpdatesStrokeMetadata;
 
         public ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints, BaseCommand parent = null) : base(parent)
@@ -53,15 +57,17 @@ namespace TiltBrush
         }
 
         internal ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints,
-            SketchMemoryScript.StrokeFlags flags, float brushSize, TrTransform[] splinePoints)
+            SketchMemoryScript.StrokeFlags flags, float brushSize, TrTransform[] splinePoints,
+            TransitionFinishSettings? finish = null, SlabDimensions? slabDimensions = null)
             : this(stroke, newControlPoints, splinePoints, stroke.m_SplineKnotCount,
-                stroke.m_OverrideColors, flags, brushSize)
+                stroke.m_OverrideColors, flags, brushSize, finish, slabDimensions)
         {
         }
 
         private ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints,
             TrTransform[] splinePoints, int knotCount, List<Color32?> colors,
-            SketchMemoryScript.StrokeFlags flags, float brushSize)
+            SketchMemoryScript.StrokeFlags flags, float brushSize, TransitionFinishSettings? finish = null,
+            SlabDimensions? slabDimensions = null)
             : this(stroke, newControlPoints)
         {
             m_UpdatesStrokeMetadata = true;
@@ -72,6 +78,10 @@ namespace TiltBrush
             m_StartFlags = stroke.m_Flags;
             m_EndFlags = flags;
             m_EndBrushSize = brushSize;
+            m_StartFinish = stroke.m_TransitionFinish;
+            m_EndFinish = finish ?? m_StartFinish;
+            m_StartSlabDimensions = stroke.m_SlabDimensions;
+            m_EndSlabDimensions = slabDimensions ?? m_StartSlabDimensions;
         }
 
         public void UpdateEndPoints(PointerManager.ControlPoint[] newControlPoints)
@@ -108,6 +118,8 @@ namespace TiltBrush
                 ApplySplineColors(m_EndColors, m_EndPoints.Length);
                 m_TargetStroke.m_Flags = m_EndFlags;
                 m_TargetStroke.m_BrushSize = m_EndBrushSize;
+                m_TargetStroke.m_TransitionFinish = m_EndFinish;
+                m_TargetStroke.m_SlabDimensions = m_EndSlabDimensions;
             }
             else if (m_StartSplinePoints != null)
             {
@@ -126,6 +138,8 @@ namespace TiltBrush
                 ApplySplineColors(m_StartColors, m_StartPoints.Length);
                 m_TargetStroke.m_Flags = m_StartFlags;
                 m_TargetStroke.m_BrushSize = m_StartBrushSize;
+                m_TargetStroke.m_TransitionFinish = m_StartFinish;
+                m_TargetStroke.m_SlabDimensions = m_StartSlabDimensions;
             }
             ApplyNewPositionsToStroke(m_StartPoints);
         }

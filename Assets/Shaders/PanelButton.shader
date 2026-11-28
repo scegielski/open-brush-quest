@@ -16,6 +16,7 @@ Shader "Custom/PanelButton" {
   Properties {
     _Color ("Main Color", Color) = (1,1,1,1)
     _MainTex ("Texture", 2D) = "white" {}
+    [HideInInspector] _KeepSelectedIconLight ("Keep Selected Icon Light", Float) = 0
   }
   SubShader {
     Tags { "RenderPipeline"="UniversalPipeline" }
@@ -35,6 +36,7 @@ Shader "Custom/PanelButton" {
       sampler2D _MainTex;
       fixed4 _Color;
       uniform float _Activated;
+      uniform float _KeepSelectedIconLight;
       uniform float _PanelMipmapBias;
 
       struct appdata_t {
@@ -74,7 +76,14 @@ Shader "Custom/PanelButton" {
         fixed4 c = tex2Dbias(_MainTex, i.texcoord);
         if( _Activated > 0.5f )
         {
-          if( (abs(i.texcoord.y - .5f) < .425f) && (abs(i.texcoord.x - .5f) < .425f) )
+          bool isInterior = abs(i.texcoord.y - .5f) < .425f && abs(i.texcoord.x - .5f) < .425f;
+          if (_KeepSelectedIconLight > .5f)
+          {
+            // Composite the light glyph over the selected background, including its transparent pixels.
+            fixed3 background = isInterior ? fixed3(.10, .24, .33) : fixed3(.48, .66, .75);
+            c = fixed4(lerp(background, c.rgb, c.a), 1);
+          }
+          else if (isInterior)
           {
             c.rgb = .5 - c.rgb;
           }

@@ -21,6 +21,7 @@ Shader "Brush/TransitionSurface"
             Tags { "LightMode" = "UniversalForward" }
 
             HLSLPROGRAM
+            #pragma target 3.5
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile_instancing
@@ -54,7 +55,7 @@ Shader "Brush/TransitionSurface"
                 half4 tangentOS : TANGENT;
                 half4 color : COLOR;
                 float2 uv : TEXCOORD0;
-                float3 surface : TEXCOORD1;
+                float4 surface : TEXCOORD1;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -67,6 +68,7 @@ Shader "Brush/TransitionSurface"
                 half4 tangentWS : TEXCOORD3;
                 float3 positionWS : TEXCOORD4;
                 half3 surface : TEXCOORD5;
+                nointerpolation half4 tileColor : TEXCOORD6;
                 half4 color : COLOR;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -85,14 +87,20 @@ Shader "Brush/TransitionSurface"
                 output.fog = ComputeFogFactor(output.positionCS.z);
                 output.color = input.color;
                 output.uv = input.uv;
-                output.surface = input.surface;
+                output.surface = input.surface.xyz;
+                // A negative repeat identifies vertices carrying per-stroke tile settings.
+                // The +1 encoding leaves zero available for the original tint.
+                output.tileColor = 0.0h;
+                if (input.surface.z < 0.0 && input.surface.w >= 1.0)
+                {
+                    uint rgb = (uint)input.surface.w - 1u;
+                    output.tileColor = half4((rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u, 255u) / 255.0h;
+                }
                 return output;
             }
 
-            half Joint(float coordinate, float halfWidth)
+            half Joint(float distance, float halfWidth, float footprint)
             {
-                float distance = abs(frac(coordinate + 0.5) - 0.5);
-                float footprint = fwidth(coordinate);
                 float antialias = max(footprint * 0.5, 0.001);
                 float joint = 1.0 - smoothstep(halfWidth - antialias, halfWidth + antialias, distance);
                 return lerp(joint, 2.0 * halfWidth, saturate(footprint - 0.5));
@@ -183,6 +191,11 @@ Shader "Brush/TransitionSurface"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 // The app's default mid-grey preserves the material's original tone.
                 half3 tint = lerp(0.25h, 1.75h, input.color.rgb);
+                // Some pixel quads straddle the tile band. Capture gradients before branching so
+                // the concrete maps and procedural joints retain the correct mip and edge coverage.
+                float2 uvDx = ddx(input.uv);
+                float2 uvDy = ddy(input.uv);
+                UNITY_BRANCH
                 if (input.surface.z > 0.5h)
                 {
                     half3 normal = NormalizeNormalPerPixel(input.normalWS) * IS_FRONT_VFACE(facing, 1.0h, -1.0h);
@@ -193,40 +206,75 @@ Shader "Brush/TransitionSurface"
                     half3 steel = half3(0.10h, 0.11h, 0.13h) + reflection * half3(0.92h, 0.95h, 1.0h) + highlights;
                     return FinishSurfaceColor(steel * tint, input.fog);
                 }
-                float2 concreteUV = TRANSFORM_TEX(input.uv, _MainTex);
-                // UVs describe a 3 m repeat. Use whole multiples so grout and coping joints close with the loop.
-                float2 tile = input.uv * 60.0;
-                half grout = max(Joint(tile.x, 0.032), Joint(tile.y, 0.032));
-                half copingJoint = Joint(input.uv.x * 6.0, 0.004);
                 bool deck = input.surface.x > 0.5h;
                 bool coping = !deck && input.uv.y < 0.0;
-                bool mortarBand = input.surface.y > 1.5h;
-                bool tileBand = !deck && !coping && input.surface.y < 0.5h && tile.y < 3.0;
-                // A shared grout mask controls both the raised glaze and the direct specular response.
-                float2 tileOffset = frac(tile + 0.5) - 0.5;
-                float2 tileDistance = abs(tileOffset);
-                float2 bevel = smoothstep(0.032, 0.058, tileDistance) *
-                    (1.0 - smoothstep(0.058, 0.13, tileDistance));
-                half tileGlaze = 1.0h - grout;
-                half bevelVisibility = saturate(1.0 - 3.0 * max(fwidth(tile.x), fwidth(tile.y)));
+                // UVs describe a 3 m repeat. Whole multiples keep grout and coping joints continuous on closed loops.
+                bool tileBand = !deck && !coping && input.surface.y < 0.5h && input.uv.y * 60.0 < 3.0;
+                half2 slope;
+                half glossPower;
+                half specularStrength;
+                half3 color;
+                UNITY_BRANCH
+                if (tileBand)
+                {
+                    float repeat = input.surface.z < 0.0h ? -input.surface.z : 60.0;
+                    float2 tileOffset = frac(input.uv * repeat + 0.5) - 0.5;
+                    float2 tileDistance = abs(tileOffset);
+                    float2 footprint = (abs(uvDx) + abs(uvDy)) * repeat;
+                    half grout = max(Joint(tileDistance.x, 0.032, footprint.x),
+                        Joint(tileDistance.y, 0.032, footprint.y));
+                    // Grout mutes the bevel and direct specular together.
+                    half glaze = 1.0h - grout;
+                    float2 bevel = smoothstep(0.032, 0.058, tileDistance) *
+                        (1.0 - smoothstep(0.058, 0.13, tileDistance));
+                    half bevelVisibility = saturate(1.0 - 3.0 * max(footprint.x, footprint.y));
+                    slope = -sign(tileOffset) * bevel * (0.52h * glaze * bevelVisibility);
+                    glossPower = 50.0h;
+                    specularStrength = 0.85h * glaze;
+                    half3 glazeColor = lerp(half3(0.62h, 0.78h, 0.88h) * tint, input.tileColor.rgb, input.tileColor.a);
+                    color = lerp(glazeColor, half3(0.43h, 0.49h, 0.52h), grout);
+                }
+                else
+                {
+                    float2 concreteUV = TRANSFORM_TEX(input.uv, _MainTex);
+                    float2 concreteDx = uvDx * _MainTex_ST.xy;
+                    float2 concreteDy = uvDy * _MainTex_ST.xy;
+                    slope = UnpackNormalScale(
+                        SAMPLE_TEXTURE2D_GRAD(_BumpMap, sampler_BumpMap, concreteUV, concreteDx, concreteDy),
+                        _BumpScale).xy;
+                    slope *= coping ? 0.55h : 1.0h;
+                    half roughness = SAMPLE_TEXTURE2D_GRAD(_RoughnessMap, sampler_RoughnessMap,
+                        concreteUV, concreteDx, concreteDy).r;
+                    glossPower = lerp(32.0h, 4.0h, roughness);
+                    specularStrength = 0.15h * (1.0h - roughness);
+                    half3 concrete = SAMPLE_TEXTURE2D_GRAD(_MainTex, sampler_MainTex,
+                        concreteUV, concreteDx, concreteDy).rgb;
+                    UNITY_BRANCH
+                    if (coping)
+                    {
+                        float jointDistance = abs(frac(input.uv.x * 6.0 + 0.5) - 0.5);
+                        float jointFootprint = (abs(uvDx.x) + abs(uvDy.x)) * 6.0;
+                        half joint = Joint(jointDistance, 0.004, jointFootprint);
+                        color = lerp(concrete * 0.68h * tint, half3(0.60h, 0.58h, 0.53h), joint * 0.72h);
+                    }
+                    else if (deck)
+                        color = tint * (concrete * 0.87h + 0.10h);
+                    else if (input.surface.y > 1.5h)
+                        color = half3(0.67h, 0.64h, 0.58h) * (0.86h + 0.14h * concrete.r);
+                    else
+                        color = tint * concrete;
+                }
+
                 half3 baseNormal = NormalizeNormalPerPixel(input.normalWS);
                 half3 tangent = SafeNormalize(input.tangentWS.xyz -
                     baseNormal * dot(input.tangentWS.xyz, baseNormal));
                 half3 bitangent = cross(baseNormal, tangent) * input.tangentWS.w;
-                half2 slope = UnpackNormalScale(
-                    SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, concreteUV), _BumpScale).xy;
-                slope *= coping ? 0.55h : 1.0h;
-                if (tileBand)
-                    slope = -sign(tileOffset) * bevel * (0.52h * tileGlaze * bevelVisibility);
                 // Bring out shallow pits after mip filtering while limiting the steepest slopes to 45 degrees.
-                slope *= rsqrt(1.0h + 2.0h * dot(slope, slope));
-                half perpendicular = sqrt(1.0h - dot(slope, slope));
+                // The final normalization cancels the common scale on all three normal components.
+                half perpendicular = sqrt(1.0h + dot(slope, slope));
                 half3 normal = NormalizeNormalPerPixel(
                     tangent * slope.x + bitangent * slope.y + baseNormal * perpendicular) *
                     IS_FRONT_VFACE(facing, 1.0h, -1.0h);
-                half roughness = SAMPLE_TEXTURE2D(_RoughnessMap, sampler_RoughnessMap, concreteUV).r;
-                half glossPower = tileBand ? 50.0h : lerp(32.0h, 4.0h, roughness);
-                half specularStrength = tileBand ? 0.85h * tileGlaze : 0.15h * (1.0h - roughness);
                 half3 view = GetWorldSpaceNormalizeViewDir(input.positionWS);
                 half3 diffuse, specular;
                 SurfaceLighting(input.positionWS, normal, view, glossPower, specularStrength, diffuse, specular);
@@ -234,18 +282,9 @@ Shader "Brush/TransitionSurface"
                 // Compress bright direct light smoothly to preserve contrast in the normal map.
                 half peak = Max3(diffuse.r, diffuse.g, diffuse.b);
                 half3 lighting = 0.33h + 0.10h * saturate(SampleSH(normal)) + diffuse * (0.85h / (0.75h + peak));
+                UNITY_BRANCH
                 if (!tileBand && !coping)
                     lighting *= CapturedConcreteLightGain(normal);
-                half3 concrete = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, concreteUV).rgb;
-                half3 color = tint * concrete;
-                if (mortarBand)
-                    color = half3(0.67h, 0.64h, 0.58h) * (0.86h + 0.14h * concrete.r);
-                if (tileBand)
-                    color = lerp(half3(0.62h, 0.78h, 0.88h) * tint, half3(0.43h, 0.49h, 0.52h), grout);
-                if (coping)
-                    color = lerp(concrete * 0.68h * tint, half3(0.60h, 0.58h, 0.53h), copingJoint * 0.72h);
-                if (deck)
-                    color = tint * (concrete * 0.87h + 0.10h);
                 return FinishSurfaceColor(color * lighting + specular, input.fog);
             }
             ENDHLSL

@@ -84,7 +84,8 @@ namespace TiltBrush
 
         override protected bool HandleNonGpuWidgetIntersections(Vector3 center_GS, float radius_GS)
         {
-            return IntersectNonGpuModelWidgets(center_GS, radius_GS);
+            return IntersectSlabStrokes(center_GS, radius_GS) ||
+                   IntersectNonGpuModelWidgets(center_GS, radius_GS);
         }
 
         override protected bool HandleIntersectionWithWidget(GrabWidget widget)

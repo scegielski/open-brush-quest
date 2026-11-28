@@ -151,8 +151,10 @@ namespace TiltBrush
             float steelDiameterInches = editedTransition != null
                 ? TransitionBrush.SteelDiameterInchesFor(editedTransition)
                 : spline || brush == null ? TransitionBrush.SteelDiameterInches : brush.NewStrokeSteelDiameterHalfInches * 0.5f;
+            var finish = editedTransition?.m_TransitionFinish ??
+                (spline ? SplineFinish : brush?.NewStrokeFinish ?? NewTransitionFinish);
             DrawTransitionPreview(roomFromCanvas, coping, m_DisplayedTransitionOrientation * Vector3.forward, inches,
-                turns, options, parent, deckDepth, deckScale, heightViewer, floorHeight, steelDiameterInches);
+                turns, options, parent, deckDepth, deckScale, heightViewer, floorHeight, steelDiameterInches, finish);
         }
 
         private Quaternion? GetSplineTransitionTangent(int sample)
@@ -193,7 +195,8 @@ namespace TiltBrush
         internal void DrawTransitionPreview(TrTransform roomFromCanvas, Vector3 coping, Vector3 heading,
             float inches, int quarterTurns, TransitionBrush.SurfaceOptions options, Transform parent = null,
             float deckDepthInches = TransitionBrush.DefaultDeckDepthInches, float deckScale = 1f, Transform viewer = null,
-            float floorHeight = 0f, float steelDiameterInches = TransitionBrush.DefaultSteelDiameterInches)
+            float floorHeight = 0f, float steelDiameterInches = TransitionBrush.DefaultSteelDiameterInches,
+            TransitionFinishSettings finish = default)
         {
             float height = coping.y - floorHeight;
             if (height <= 0f)
@@ -218,7 +221,7 @@ namespace TiltBrush
             for (int row = 0; row < m_TransitionPreviewPoints.Length; row++)
             {
                 Vector2 sample = TransitionBrush.PreviewPoint(options, profile, row, height, deckScale, deckDepth,
-                    steelDiameterInches);
+                    steelDiameterInches, finish);
                 m_TransitionPreviewPoints[row] = ToRoom(sample);
             }
             m_TransitionPreviewLine.positionCount = m_TransitionPreviewPoints.Length;

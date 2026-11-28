@@ -105,6 +105,12 @@ namespace TiltBrush
                 m_Tools[i].gameObject.SetActive(false);
             }
 
+            var sculptObject = new GameObject("Slab Sculpt");
+            sculptObject.transform.SetParent(transform, false);
+            var sculptTool = sculptObject.AddComponent<SlabSculptTool>();
+            sculptTool.m_Type = BaseTool.ToolType.SlabSculptTool;
+            RegisterRuntimeTool(sculptTool);
+
             m_ToolHideRequested = false;
         }
 
@@ -226,11 +232,8 @@ namespace TiltBrush
             {
                 if (m_Tools[i].m_Type == rType)
                 {
-                    if (!TryActivateTool(i))
-                        return;
-
-                    m_ToolSelectionAggregateValue = 0.0f;
-                    App.Switchboard.TriggerToolChanged();
+                    if (TryActivateTool(i))
+                        m_ToolSelectionAggregateValue = 0.0f;
                     return;
                 }
             }
@@ -238,7 +241,8 @@ namespace TiltBrush
 
         internal static bool IsSplineFinishingTool(BaseTool tool) =>
             tool is BaseStrokeIntersectionTool ||
-            tool.m_Type is BaseTool.ToolType.Selection or BaseTool.ToolType.SelectionTool;
+            tool.m_Type is BaseTool.ToolType.Selection or BaseTool.ToolType.SelectionTool or
+                BaseTool.ToolType.SlabSculptTool;
 
         private bool TryActivateTool(int index)
         {
@@ -256,6 +260,7 @@ namespace TiltBrush
             next.EnableTool(true);
             if (finishesSpline)
                 next.EatInput();
+            App.Switchboard.TriggerToolChanged();
             return true;
         }
 
@@ -325,7 +330,8 @@ namespace TiltBrush
                 ActiveTool.m_Type != BaseTool.ToolType.RecolorTool &&
                 ActiveTool.m_Type != BaseTool.ToolType.TintColorTool &&
                 ActiveTool.m_Type != BaseTool.ToolType.ScriptedTool &&
-                ActiveTool.m_Type != BaseTool.ToolType.VoxelTool)
+                ActiveTool.m_Type != BaseTool.ToolType.VoxelTool &&
+                ActiveTool.m_Type != BaseTool.ToolType.SlabSculptTool)
             {
                 EnableDefaultTool();
             }

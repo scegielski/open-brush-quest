@@ -416,9 +416,9 @@ namespace TiltBrush
                     TrTransform.TR(leftTransform * point.translation,
                         rotatePoints ? leftTransform.rotation * point.rotation : point.rotation));
 
-            m_BrushScale *= absoluteScale
-                ? Mathf.Abs(leftTransform.scale)
-                : leftTransform.scale;
+            float scale = absoluteScale ? Mathf.Abs(leftTransform.scale) : leftTransform.scale;
+            m_BrushScale *= scale;
+            ScaleSlabSculpt(scale);
             InvalidateCopy();
         }
 
@@ -439,8 +439,21 @@ namespace TiltBrush
                     TrTransform.TR(leftTransform.MultiplyPoint3x4(point.translation),
                         rotatePoints ? leftTransform.rotation * point.rotation : point.rotation));
 
-            m_BrushScale *= Mathf.Abs(leftTransform.lossyScale.x);
+            float scale = Mathf.Abs(leftTransform.lossyScale.x);
+            m_BrushScale *= scale;
+            ScaleSlabSculpt(scale);
             InvalidateCopy();
+        }
+
+        private void ScaleSlabSculpt(float scale)
+        {
+            if (scale == 1f || m_SlabSculpt?.HasValidShape != true)
+                return;
+            // Sculpt undo commands may still own this snapshot. Change only the stroke's copy.
+            SlabSculptData scaled = m_SlabSculpt.Clone();
+            for (int i = 0; i < scaled.Heights.Length; ++i)
+                scaled.Heights[i] *= scale;
+            m_SlabSculpt = scaled;
         }
 
         /// Moves this stroke's geometry where it lies, keeping its control points in step.

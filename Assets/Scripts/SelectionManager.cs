@@ -78,10 +78,8 @@ namespace TiltBrush
         private float m_ConfiguredSnappingGridSize = TransitionBrush.UnitsPerInch;
         private float[] m_AngleSnaps;
         private static readonly int[] kGridSnapInches = { 0, 1, 4, 6, 8, 12 };
-        private const int kDefaultSnapGridIndex = 1;
-        private const int kDefaultSnapAngleIndex = 1;
         private int m_CurrentSnapAngleIndex;
-        private int m_CurrentSnapGridIndex = kDefaultSnapGridIndex;
+        private int m_CurrentSnapGridIndex;
 
         // As opposed to 'add to selection'.  When this is true, strokes picked up
         // by the selection tool will be removed from selected strokes.  When false, they'll be added
@@ -245,7 +243,15 @@ namespace TiltBrush
                 int count = 0;
                 foreach (var stroke in m_SelectedStrokes)
                 {
-                    count += stroke.m_BatchSubset.m_VertLength;
+                    if (stroke.m_BatchSubset != null)
+                    {
+                        count += stroke.m_BatchSubset.m_VertLength;
+                    }
+                    else if (stroke.m_Object != null && stroke.m_Object.TryGetComponent(out MeshFilter filter) &&
+                        filter.sharedMesh != null)
+                    {
+                        count += filter.sharedMesh.vertexCount;
+                    }
                 }
                 foreach (var widget in m_SelectedWidgets)
                 {
@@ -589,7 +595,6 @@ namespace TiltBrush
             m_SelectionJoinTransforms = new Dictionary<Stroke, TrTransform>(new ReferenceComparer<Stroke>());
             m_SelectedWidgets = new HashSet<GrabWidget>();
             m_AngleSnaps = new[] { 0f, 15f, 30f, 45f, 60f, 75f, 90f };
-            SetSnappingAngle(kDefaultSnapAngleIndex);
         }
 
         public void CacheSelectionTool(SelectionTool tool)
@@ -600,7 +605,7 @@ namespace TiltBrush
         void Start()
         {
             m_SelectionWidget.SelectionTransformed += OnSelectionTransformed;
-            SetSnappingGridSize(m_CurrentSnapGridIndex);
+            UpdateSnapGridVisualization();
         }
 
         void OnDestroy()
@@ -1285,6 +1290,18 @@ namespace TiltBrush
             return score >= 0.0f;
         }
 
+        internal bool IntersectsSelectedSlabs(Vector3 center_GS, float radius_GS)
+        {
+            foreach (Stroke stroke in m_SelectedStrokes)
+            {
+                GameObject target = stroke.m_Object;
+                if (target != null && target.activeInHierarchy && target.TryGetComponent(out SlabBrush slab) &&
+                    slab.IntersectsSphere(center_GS, radius_GS))
+                    return true;
+            }
+            return false;
+        }
+
         public bool IsStrokeSelected(Stroke stroke)
         {
             return m_SelectedStrokes.Contains(stroke);
@@ -1448,14 +1465,18 @@ namespace TiltBrush
             float gridSize = SnappingGridSize;
             if (gridSize > 0f)
                 m_ConfiguredSnappingGridSize = gridSize;
+            UpdateSnapGridVisualization();
+        }
 
+        internal void UpdateSnapGridVisualization()
+        {
             if (m_SnapGridVisualization == null)
                 m_SnapGridVisualization = App.Scene.MainCanvas.GetComponentInChildren<SnapGrid3D>(true);
             if (m_SnapGridVisualization == null)
                 return;
 
-            m_SnapGridVisualization.enabled = gridSize > 0f;
-            m_SnapGridVisualization.gridInterval = gridSize;
+            m_SnapGridVisualization.gridInterval = SnappingGridSize;
+            m_SnapGridVisualization.enabled = SnappingGridSize > 0f || SnapSettingsPanel.ShowGrid;
         }
 
         // All transforms are in canvas space

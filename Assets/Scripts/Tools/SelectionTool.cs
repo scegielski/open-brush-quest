@@ -167,6 +167,9 @@ namespace TiltBrush
 
         override protected bool HandleNonGpuWidgetIntersections(Vector3 vDetectionCenter_GS, float size_GS)
         {
+            if (IntersectSlabStrokes(vDetectionCenter_GS, size_GS))
+                return true;
+
             foreach (ModelWidget widget in WidgetManager.m_Instance.ModelWidgets)
             {
                 if (widget == null || !widget.gameObject.activeSelf || widget.HasGPUIntersectionObject())
@@ -258,7 +261,20 @@ namespace TiltBrush
             }
             else
                 m_BatchFilter = null;
-            var stroke = rGroup.m_Stroke;
+            return SelectStroke(rGroup.m_Stroke);
+        }
+
+        protected override bool HandleIntersectionWithSolitaryObject(GameObject hit)
+        {
+            if (!hit.TryGetComponent(out SlabBrush slab) || slab.Stroke == null)
+                return false;
+            if (altSelect && m_BatchFilter != null)
+                return false;
+            return SelectStroke(slab.Stroke);
+        }
+
+        private bool SelectStroke(Stroke stroke)
+        {
             bool removeFromSelection = SelectionManager.m_Instance.ShouldRemoveFromSelection();
 
             // A linked group is selected through one copy; touching any copy acts on the group.
@@ -271,7 +287,7 @@ namespace TiltBrush
             var isSelected = SelectionManager.m_Instance.IsStrokeSelected(stroke);
 
             // Only select from the active layer
-            if (!removeFromSelection && (rGroup.Canvas != App.Scene.ActiveCanvas)) return true;
+            if (!removeFromSelection && stroke.Canvas != App.Scene.ActiveCanvas) return true;
 
             if ((removeFromSelection && !isSelected) || (!removeFromSelection && isSelected))
             {

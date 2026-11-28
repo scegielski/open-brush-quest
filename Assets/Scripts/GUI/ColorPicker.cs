@@ -22,6 +22,7 @@ namespace TiltBrush
     {
         public event Action<Color> ColorPicked;
         public event Action ColorFinalized;
+        internal bool UpdatesActiveTool { get; set; } = true;
 
         [SerializeField] private ColorPickerSelector m_ColorPickerSelector;
         [SerializeField] private ColorPickerSlider m_ColorPickerSlider;
@@ -158,7 +159,8 @@ namespace TiltBrush
                                 m_ColorPickerSelector.RawValue);
                         }
 
-                        SketchSurfacePanel.m_Instance.VerifyValidToolWithColorUpdate();
+                        if (UpdatesActiveTool)
+                            SketchSurfacePanel.m_Instance.VerifyValidToolWithColorUpdate();
                         m_ActiveInputObject = m_ColorPickerSlider.gameObject;
                     }
                 }
@@ -183,7 +185,8 @@ namespace TiltBrush
                             TriggerColorPicked(color);
                             m_ColorPickerSlider.OnColorChanged(mode, value);
 
-                            SketchSurfacePanel.m_Instance.VerifyValidToolWithColorUpdate();
+                            if (UpdatesActiveTool)
+                                SketchSurfacePanel.m_Instance.VerifyValidToolWithColorUpdate();
                             m_ActiveInputObject = m_ColorPickerSelector.gameObject;
                         }
                     }

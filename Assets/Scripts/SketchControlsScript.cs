@@ -780,8 +780,14 @@ namespace TiltBrush
         internal bool IsWorldCalibrationLocked => m_QuestCalibrationEnabled && !m_ViewOnly &&
             MultiplayerManager.m_Instance?.State != ConnectionState.IN_ROOM;
 
-        internal TrTransform GetRoomResetPose(TrTransform fallback) =>
-            IsWorldCalibrationLocked ? m_GridCalibrationPose : fallback;
+        internal TrTransform GetRoomResetPose(TrTransform fallback)
+        {
+            if (!IsWorldCalibrationLocked)
+                return fallback;
+            var pose = m_GridCalibrationPose;
+            pose.scale = App.Scene.SceneScaleTenths / 10f;
+            return pose;
+        }
 
         public void SetGridCalibration(bool active)
         {
@@ -811,7 +817,7 @@ namespace TiltBrush
         }
 
         private static TrTransform CalibratedPose(TrTransform pose) =>
-            TrTransform.TR(pose.translation, Quaternion.Euler(0f, pose.rotation.eulerAngles.y, 0f));
+            TrTransform.TRS(pose.translation, Quaternion.Euler(0f, pose.rotation.eulerAngles.y, 0f), pose.scale);
 
         private void RestoreGridCalibration()
         {
@@ -3114,7 +3120,9 @@ namespace TiltBrush
             if (brushBefore == null || wandBefore == null)
             {
                 Vector3? motion = (brushAfter ?? wandAfter) - (brushBefore ?? wandBefore);
-                return motion.HasValue ? TrTransform.TR(pose.translation + motion.Value, pose.rotation) : pose;
+                if (motion.HasValue)
+                    pose.translation += motion.Value;
+                return pose;
             }
 
             Vector3 before = Vector3.ProjectOnPlane(wandBefore.Value - brushBefore.Value, Vector3.up);
@@ -3124,7 +3132,8 @@ namespace TiltBrush
                 after.sqrMagnitude >= minimumGripSeparation * minimumGripSeparation
                 ? Quaternion.AngleAxis(Vector3.SignedAngle(before, after, Vector3.up), Vector3.up)
                 : Quaternion.identity;
-            return TrTransform.TR(pose.translation, yaw * pose.rotation);
+            pose.rotation = yaw * pose.rotation;
+            return pose;
         }
 
         private static void GetWorldGripTransforms(out TrTransform brush, out TrTransform wand)
@@ -4030,8 +4039,7 @@ namespace TiltBrush
         {
             BrushDescriptor rDefaultBrush = BrushCatalog.m_Instance.DefaultBrush;
             PointerManager.m_Instance.SetBrushForAllPointers(rDefaultBrush);
-            PointerManager.m_Instance.SetAllPointersBrushSize01(0.5f);
-            PointerManager.m_Instance.MarkAllBrushSizeUsed();
+            PointerManager.m_Instance.SetDefaultBrushSizes();
         }
 
         public void AssignControllerMaterials(InputManager.ControllerName controller)
@@ -5805,6 +5813,7 @@ namespace TiltBrush
             m_WidgetManager.FollowingPath = false;
             SketchMemoryScript.m_Instance.ClearMemory();
             App.Scene.RestoreFloorHeight(0);
+            App.Scene.RestoreSceneScale(SceneScript.DefaultSceneScaleTenths);
             ControllerConsoleScript.m_Instance.AddNewLine("Sketch Cleared");
             ResetGrabbedPose(
                 everything: true,
@@ -6009,6 +6018,7 @@ namespace TiltBrush
             if (SceneSettings.m_Instance.IsTransitioning) { return false; }
             return SketchMemoryScript.m_Instance.HasVisibleObjects() ||
                 App.Scene.FloorHeightHalfInches != 0 || App.Scene.HasFloorHeightEdits ||
+                App.Scene.SceneScaleTenths != SceneScript.DefaultSceneScaleTenths || App.Scene.HasSceneScaleEdits ||
                 SceneSettings.m_Instance.EnvironmentChanged ||
                 LightsControlScript.m_Instance.LightsChanged ||
                 m_WidgetManager.ModelWidgets.Any(w => w.gameObject.activeSelf) ||

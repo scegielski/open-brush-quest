@@ -50,6 +50,7 @@ namespace TiltBrush
 
         private SketchMemoryScript.MemoryListCursor m_CustomIntersectionCursor;
         private bool m_CustomIntersectionScanActive;
+        private int m_SlabChildIndex;
 
         // If not null, only intersections for strokes within this particular canvas will be handled.
         // Otherwise, if null, intersections with *any* canvas' strokes will be handled.
@@ -191,6 +192,28 @@ namespace TiltBrush
 
         virtual protected bool HandleNonGpuWidgetIntersections(Vector3 vDetectionCenter_GS, float size_GS)
         {
+            return false;
+        }
+
+        protected bool IntersectSlabStrokes(Vector3 center_GS, float radius_GS)
+        {
+            if (m_CurrentCanvas == null)
+                return false;
+
+            Transform canvas = m_CurrentCanvas.transform;
+            int childCount = canvas.childCount;
+            for (int i = 0; i < childCount; i++)
+            {
+                if (m_SlabChildIndex >= childCount)
+                    m_SlabChildIndex = 0;
+                GameObject candidate = canvas.GetChild(m_SlabChildIndex++).gameObject;
+                if (candidate.activeInHierarchy && candidate.TryGetComponent(out SlabBrush slab) &&
+                    slab.Stroke?.m_Object == candidate && slab.IntersectsSphere(center_GS, radius_GS) &&
+                    HandleIntersectionWithSolitaryObject(candidate))
+                    return true;
+                if (m_DetectionStopwatch.ElapsedTicks > m_TimeSliceInTicks)
+                    break;
+            }
             return false;
         }
 

@@ -29,6 +29,8 @@ namespace TiltBrush
 
         private bool RepeatsOnHold => m_RepeatOnHold && !m_LongPressReleaseButton;
 
+        internal void KeepSelectedIconLight() => SetMaterialFloat("_KeepSelectedIconLight", 1f);
+
         protected override void Awake()
         {
             base.Awake();
@@ -77,6 +79,8 @@ namespace TiltBrush
                 ResetState();
             base.OnDisable();
         }
+
+        internal void AddClickListener(UnityEngine.Events.UnityAction listener) => m_Action.AddListener(listener);
 
         protected override void OnButtonPressed()
         {

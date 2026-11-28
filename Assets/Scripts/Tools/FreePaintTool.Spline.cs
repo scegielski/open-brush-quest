@@ -12,18 +12,49 @@ namespace TiltBrush
     {
         internal enum SplineAction
         {
-            MoveAndRotate, Append, Insert, Delete, DeckDepth, ToggleLoop, NewSpline, ToggleAutoOrient, SelectCurve, Draw
+            MoveAndRotate, Append, Insert, Delete, DeckDepth, ToggleLoop, NewSpline, SelectCurve, Draw
         }
+
+        internal enum TransitionSettingsKind { Ramp, SteelCoping, PoolCoping, PoolTile }
 
         internal struct TransitionSettings
         {
+            internal TransitionSettingsKind Kind;
             internal int RadiusHalfInches;
-            internal int DeckDepthHalfInches;
+            internal int DepthHalfInches;
             internal int SteelDiameterHalfInches;
             internal bool MixedDeckDepth;
             internal bool IsSelection;
-            internal bool IsStandaloneSteel;
+            internal bool AutoOrient;
             internal TransitionBrush.SurfaceOptions Options;
+            internal TransitionFinishSettings Finish;
+
+            internal int TileRows
+            {
+                readonly get => TransitionBrush.TileRowsForPercent(Finish.TileRepeatPercent);
+                set => Finish.TileRepeatPercent = TransitionBrush.TilePercentForRows(value);
+            }
+        }
+
+        private const string kTransitionFinishPreference = "TransitionFinishOptions";
+        private static TransitionFinishSettings? s_NewTransitionFinish;
+
+        internal static TransitionFinishSettings NewTransitionFinish =>
+            s_NewTransitionFinish ??= LoadTransitionFinish();
+
+        private static TransitionFinishSettings LoadTransitionFinish()
+        {
+            string json = PlayerPrefs.GetString(kTransitionFinishPreference);
+            if (string.IsNullOrEmpty(json))
+                return default;
+            try
+            {
+                return JsonUtility.FromJson<TransitionFinishSettings>(json);
+            }
+            catch (System.ArgumentException)
+            {
+                return default;
+            }
         }
 
         private const float kSplineHandleSize = 0.065f;
@@ -65,6 +96,8 @@ namespace TiltBrush
         private TrTransform? m_TransitionSettingsPlacement;
         private Color m_DraftSplineColor;
         private int m_DraftSplineQuarterTurns;
+        private SlabDimensions? m_NewSlabDimensions;
+        private bool m_SlabDraftExceedsBudget;
         private Material m_SplineMaterial;
         private Material m_SplineSelectedMaterial;
         private int m_DraggedSplineKnot = -1;
@@ -87,7 +120,7 @@ namespace TiltBrush
         private PointerManager.ControlPoint[] m_LastAppliedSplinePoints;
         private TrTransform[] m_LastAppliedSplineControls;
         private BaseBrushScript m_SavedSplinePreviewBrush;
-        private SplineAction m_SplineAction;
+        private SplineAction m_SplineAction = SplineAction.Draw;
         private int m_SplineTopologyIndex = -1;
         private float m_SplineInsertionT;
 
@@ -102,6 +135,8 @@ namespace TiltBrush
         private StrokeData SplineEditData => m_SplineHeadingEditData ?? m_EditableSpline;
         private BrushDescriptor SplineBrush => m_EditableSpline != null ? m_SplineEditBrush :
             m_DraftSplineDescriptor ?? PointerManager.m_Instance.MainPointer.CurrentBrush;
+        internal Stroke TransitionSettingsStroke => m_EditableSpline;
+        internal BrushDescriptor TransitionSettingsBrush => SplineBrush;
         private int DraftSplineQuarterTurns => m_DraftSplineDescriptor != null ?
             m_DraftSplineQuarterTurns : TransitionBrush.PreferredQuarterTurns;
         private float DraftSplineRadiusInches => m_DraftSplineDescriptor != null ?
@@ -116,8 +151,10 @@ namespace TiltBrush
         private TransitionBrush.SurfaceOptions SplineSurfaceOptions => m_EditableSpline != null
             ? TransitionBrush.OptionsFor(SplineBrush, SplineEditData)
             : m_DraftSplineSurfaceOptions ?? TransitionBrush.OptionsFor(SplineBrush);
+        private TransitionFinishSettings SplineFinish => m_EditableSpline != null
+            ? m_EditableSpline.m_TransitionFinish : NewTransitionFinish;
         private bool SplineHasDeck => SplineSurfaceOptions.Deck;
-        internal bool SplineAutoOrientEnabled => m_EditableSpline == null ? m_DraftSplineAutoOrient :
+        private bool SplineAutoOrientEnabled => m_EditableSpline == null ? m_DraftSplineAutoOrient :
             SplineCurve.AutoOrients(SplineEditData);
         private bool CanEditSelectedSplineKnots => m_EditableSpline == null || SplineCurve.IsEditable(m_EditableSpline);
         private bool IsDeckDepthAction => m_SplineAction == SplineAction.DeckDepth;
@@ -245,23 +282,18 @@ namespace TiltBrush
                 return true;
 
             bool fromPalette = paletteBrush != null;
-            bool drawNext = m_SplineAction == SplineAction.Draw &&
-                (!fromPalette || !ModularCopingBrush.IsModular(paletteBrush));
-            var nextAction = drawNext ? SplineAction.Draw : SplineAction.MoveAndRotate;
             if (m_SplineCanvas != null && m_SplineCanvas == App.ActiveCanvas)
             {
                 if (m_EditableSpline != null || OwnsSplineDraftHistory)
-                    return TryFinishSplineAndStartAnother(keepTransitionSettings: false, nextAction: nextAction);
+                    return TryFinishSplineAndStartAnother(keepTransitionSettings: false, nextAction: SplineAction.Draw);
                 m_DraftSplineSurfaceOptions = null;
                 if (fromPalette)
                     PauseSplineInput();
             }
 
             if (fromPalette)
-            {
                 EatInput();
-                m_SplineAction = nextAction;
-            }
+            m_SplineAction = SplineAction.Draw;
             return true;
         }
 
@@ -271,8 +303,10 @@ namespace TiltBrush
                 !App.Instance.IsInStateThatAllowsPainting())
                 return true;
 
+            bool finishesDraft = m_EditableSpline == null && m_SplineKnots.Count >= 2;
             return TryFinishSplineAndStartAnother(keepTransitionSettings: true,
-                nextAction: m_SplineAction == SplineAction.Draw ? SplineAction.Draw : SplineAction.MoveAndRotate,
+                nextAction: finishesDraft || m_SplineAction == SplineAction.Draw
+                    ? SplineAction.Draw : SplineAction.MoveAndRotate,
                 completeDraftOnly: true);
         }
 
@@ -285,7 +319,9 @@ namespace TiltBrush
             bool hasCompleteDraft = m_EditableSpline == null && m_SplineKnots.Count >= 2;
             if (hasCompleteDraft && !CommitSpline())
             {
-                ShowSplineHint("Separate overlapping points before finishing");
+                ShowSplineHint(m_SlabDraftExceedsBudget
+                    ? "Increase slab grid spacing or shorten the curve"
+                    : "Separate overlapping points before finishing");
                 return false;
             }
             if (completeDraftOnly && !hasCompleteDraft)
@@ -463,7 +499,7 @@ namespace TiltBrush
                         RecordSplineDraftEdit();
                     m_SplineTopologyIndex = -1;
                     if (m_SplineKnots.Count == 0)
-                        m_SplineAction = SplineAction.MoveAndRotate;
+                        m_SplineAction = SplineAction.Draw;
                     return -1;
             }
             return nearest;
@@ -870,14 +906,17 @@ namespace TiltBrush
             float size = m_DraftSplineSize;
             var brush = m_DraftSplinePreviewBrush;
             bool isTransition = TransitionBrush.IsTransition(descriptor);
+            bool isPoolCoping = TransitionBrush.IsStandalonePoolCoping(descriptor);
             bool usesSteel = TransitionBrush.IsStandaloneSteelCoping(descriptor) ||
                 (isTransition && SplineSurfaceOptions.Coping == TransitionBrush.CopingKind.Steel);
             int steelDiameter = usesSteel ? TransitionBrush.SteelDiameterHalfInches : 0;
+            int poolDepth = isPoolCoping ? TransitionBrush.PoolCopingDepthHalfInches : 0;
             int turns = isTransition ? DraftSplineQuarterTurns : 0;
             bool styleChanged = brush == null || brush.Descriptor != descriptor ||
                 !brush.MatchesColor(color) || brush.BaseSize_PS != size ||
                 (brush is TransitionBrush transition && (transition.QuarterTurns != turns ||
-                    (usesSteel && transition.NewStrokeSteelDiameterHalfInches != steelDiameter)));
+                    (usesSteel && transition.NewStrokeSteelDiameterHalfInches != steelDiameter) ||
+                    (isPoolCoping && transition.NewStrokePoolCopingDepthHalfInches != poolDepth)));
             if (!m_SplinePreviewDirty && !styleChanged)
                 return;
             m_SplinePreviewDirty = false;
@@ -909,8 +948,11 @@ namespace TiltBrush
             }
             if (brush is TransitionBrush previewTransition)
             {
+                previewTransition.NewStrokeFinish = NewTransitionFinish;
                 if (usesSteel)
                     previewTransition.NewStrokeSteelDiameterHalfInches = steelDiameter;
+                if (isPoolCoping)
+                    previewTransition.NewStrokePoolCopingDepthHalfInches = poolDepth;
                 if (isTransition)
                 {
                     previewTransition.NewStrokeSurfaceOptions = SplineSurfaceOptions;
@@ -918,6 +960,11 @@ namespace TiltBrush
                     previewTransition.PreviewClosedSweep = m_SplineClosed;
                     previewTransition.PreviewStartDeckPressure = SplineDeckPressure(0);
                 }
+            }
+            if (brush is SlabBrush slab)
+            {
+                slab.PreviewDimensions = NewSlabDimensions;
+                slab.PreviewClosedSweep = m_SplineClosed;
             }
             for (int i = 0; i < m_SplineStrokePoints.Count && !brush.IsOutOfVerts(); i++)
             {
@@ -948,6 +995,154 @@ namespace TiltBrush
             UpdateSplineBrushPreview();
         }
 
+        internal enum MeasuredBrushDimension { IcingRadius, TapeWidth }
+
+        internal static MeasuredBrushDimension? GetMeasuredBrushDimension(BrushDescriptor brush) =>
+            brush?.m_DurableName switch
+            {
+                "Icing" => MeasuredBrushDimension.IcingRadius,
+                "DuctTape" => MeasuredBrushDimension.TapeWidth,
+                _ => null
+            };
+
+        internal bool TryGetMeasuredBrushSize(out MeasuredBrushDimension dimension, out float inches, out bool isSelection)
+        {
+            dimension = default;
+            inches = 0f;
+            isSelection = false;
+            if (m_SplineCanvas == null || m_SplineCanvas != App.ActiveCanvas || !UsesSplinePreview ||
+                !App.Instance.IsInStateThatAllowsPainting() ||
+                GetMeasuredBrushDimension(SplineBrush) is not MeasuredBrushDimension measuredDimension)
+                return false;
+
+            dimension = measuredDimension;
+            isSelection = m_EditableSpline != null;
+            float size = isSelection ? m_EditableSpline.SizeInLocalSpace :
+                PointerManager.m_Instance.MainPointer.BrushSizeAbsolute / m_SplineCanvas.Pose.scale;
+            inches = size / BrushSizeUnitsPerInch(dimension);
+            return true;
+        }
+
+        // Base size is the tube diameter for Icing and the full width for Duct Tape.
+        internal static float BrushSizeUnitsPerInch(MeasuredBrushDimension dimension) =>
+            TransitionBrush.UnitsPerInch * (dimension == MeasuredBrushDimension.IcingRadius ? 2f : 1f);
+
+        internal void StepMeasuredBrushSize(int steps)
+        {
+            RefreshEditableSpline();
+            if (steps == 0 || !TryGetMeasuredBrushSize(out var dimension, out float inches, out bool isSelection))
+                return;
+
+            const float stepInches = 0.125f;
+            float ticks = inches / stepInches;
+            float rounded = Mathf.Round(ticks);
+            if (Mathf.Approximately(ticks, rounded))
+                ticks = rounded;
+            float targetInches = ((steps > 0 ? Mathf.Floor(ticks) : Mathf.Ceil(ticks)) + steps) * stepInches;
+            float canvasScale = m_SplineCanvas.Pose.scale;
+            float unitsPerInch = BrushSizeUnitsPerInch(dimension);
+            float maximum = PointerScript.kLargestExtendedBrush / unitsPerInch;
+            if (!isSelection)
+                maximum /= canvasScale;
+            if ((steps < 0 && inches <= stepInches) || (steps > 0 && inches >= maximum))
+                return;
+
+            float size = Mathf.Clamp(targetInches, stepInches, maximum) * unitsPerInch;
+            if (!isSelection)
+            {
+                PointerManager.m_Instance.SetExtendedSizeForCurrentBrush(size * canvasScale);
+                UpdateSplineBrushPreview();
+                return;
+            }
+
+            PauseSplineInput();
+            var stroke = m_EditableSpline;
+            var points = (PointerManager.ControlPoint[])stroke.m_ControlPoints.Clone();
+            m_SplineMemory.PerformAndRecordCommand(new ModifyStrokePointsCommand(stroke, points,
+                stroke.m_Flags, size / stroke.m_BrushScale, stroke.m_SplineControlPoints));
+            LoadSavedSplineKnots();
+            EatInput();
+        }
+
+        private const string kSlabWidthPreference = "SlabWidthHalfInches";
+        private const string kSlabGridPreference = "SlabGridHalfInches";
+
+        private SlabDimensions NewSlabDimensions => m_NewSlabDimensions ??= SlabBrush.ClampDimensions(
+            new SlabDimensions
+            {
+                WidthHalfInches = PlayerPrefs.GetInt(kSlabWidthPreference, 0),
+                GridHalfInches = PlayerPrefs.GetInt(kSlabGridPreference, 0),
+            });
+
+        internal bool TryGetSlabSettings(out SlabDimensions dimensions, out bool isSelection)
+        {
+            dimensions = default;
+            isSelection = false;
+            if (m_SplineCanvas == null || m_SplineCanvas != App.ActiveCanvas || !UsesSplinePreview ||
+                !App.Instance.IsInStateThatAllowsPainting() || !SlabBrush.IsSlab(SplineBrush))
+                return false;
+
+            isSelection = m_EditableSpline != null;
+            dimensions = isSelection
+                ? SlabBrush.ClampDimensions(m_EditableSpline.m_SlabDimensions)
+                : NewSlabDimensions;
+            return true;
+        }
+
+        internal void StepSlabDimensions(int widthSteps, int gridSteps)
+        {
+            RefreshEditableSpline();
+            if (!TryGetSlabSettings(out var current, out bool isSelection))
+                return;
+
+            var dimensions = SlabBrush.ClampDimensions(new SlabDimensions
+            {
+                WidthHalfInches = Mathf.Max(1, current.WidthHalfInches + widthSteps),
+                GridHalfInches = Mathf.Max(1, current.GridHalfInches + gridSteps),
+            });
+            if (dimensions.WidthHalfInches == current.WidthHalfInches &&
+                dimensions.GridHalfInches == current.GridHalfInches)
+                return;
+
+            PauseSplineInput();
+            EatInput();
+            if (isSelection)
+            {
+                var stroke = m_EditableSpline;
+                if (SlabBrush.ExceedsBudget(stroke.m_ControlPoints, dimensions, stroke.m_BrushScale,
+                        SplineCurve.IsClosed(stroke)))
+                {
+                    ShowSplineHint("Increase slab grid spacing or shorten the curve");
+                    return;
+                }
+                m_SplineMemory.PerformAndRecordCommand(new ModifyStrokePointsCommand(stroke,
+                    stroke.m_ControlPoints, stroke.m_Flags, stroke.m_BrushSize,
+                    stroke.m_SplineControlPoints, slabDimensions: dimensions));
+                LoadSavedSplineKnots();
+                return;
+            }
+
+            m_NewSlabDimensions = dimensions;
+            PlayerPrefs.SetInt(kSlabWidthPreference, dimensions.WidthHalfInches);
+            PlayerPrefs.SetInt(kSlabGridPreference, dimensions.GridHalfInches);
+            m_SplinePreviewDirty = true;
+            UpdateSplineBrushPreview();
+        }
+
+        internal bool CanResetSelectedSlabHeight =>
+            m_EditableSpline?.m_SlabSculpt != null && SlabBrush.IsSlab(m_SplineEditBrush);
+
+        internal void ResetSelectedSlabHeight()
+        {
+            RefreshEditableSpline();
+            if (!CanResetSelectedSlabHeight)
+                return;
+
+            PauseSplineInput();
+            EatInput();
+            m_SplineMemory.PerformAndRecordCommand(new ModifySlabSculptCommand(m_EditableSpline, null));
+        }
+
         internal bool TryGetTransitionSettings(out TransitionSettings settings)
         {
             settings = default;
@@ -956,19 +1151,37 @@ namespace TiltBrush
                 return false;
 
             var brush = SplineBrush;
-            settings.IsStandaloneSteel = TransitionBrush.IsStandaloneSteelCoping(brush);
-            if (!settings.IsStandaloneSteel && !TransitionBrush.IsTransition(brush))
-                return false;
-            settings.Options = SplineSurfaceOptions;
             settings.IsSelection = m_EditableSpline != null;
+            if (TransitionBrush.StyleFor(brush) == TransitionBrush.SweepStyle.PoolTile)
+            {
+                settings.Kind = TransitionSettingsKind.PoolTile;
+                settings.Finish = TransitionBrush.ClampFinish(SplineFinish);
+                return true;
+            }
+            if (TransitionBrush.IsStandalonePoolCoping(brush))
+            {
+                settings.Kind = TransitionSettingsKind.PoolCoping;
+                settings.RadiusHalfInches = settings.IsSelection
+                    ? TransitionBrush.PoolCopingRadiusHalfInchesFor(m_EditableSpline) : TransitionBrush.PoolCopingRadiusHalfInches;
+                settings.DepthHalfInches = settings.IsSelection
+                    ? TransitionBrush.PoolCopingDepthHalfInchesFor(m_EditableSpline) : TransitionBrush.PoolCopingDepthHalfInches;
+                return true;
+            }
+            bool standaloneSteel = TransitionBrush.IsStandaloneSteelCoping(brush);
+            if (!standaloneSteel && !TransitionBrush.IsTransition(brush))
+                return false;
+            settings.Kind = standaloneSteel ? TransitionSettingsKind.SteelCoping : TransitionSettingsKind.Ramp;
             settings.SteelDiameterHalfInches = settings.IsSelection
                 ? TransitionBrush.SteelDiameterHalfInchesFor(m_EditableSpline) : TransitionBrush.SteelDiameterHalfInches;
-            if (settings.IsStandaloneSteel)
+            if (standaloneSteel)
                 return true;
+            settings.Options = SplineSurfaceOptions;
+            settings.Finish = TransitionBrush.ClampFinish(SplineFinish);
+            settings.AutoOrient = SplineAutoOrientEnabled;
             if (!settings.IsSelection)
             {
                 settings.RadiusHalfInches = TransitionBrush.RadiusHalfInches;
-                settings.DeckDepthHalfInches = TransitionBrush.DeckDepthHalfInches;
+                settings.DepthHalfInches = TransitionBrush.DeckDepthHalfInches;
                 return true;
             }
 
@@ -976,7 +1189,7 @@ namespace TiltBrush
             settings.RadiusHalfInches = Mathf.RoundToInt(m_EditableSpline.SizeInLocalSpace * 2f /
                 TransitionBrush.UnitsPerInch);
             float deckDepth = SelectedSplineDeckDepthInches;
-            settings.DeckDepthHalfInches = Mathf.RoundToInt(deckDepth * scale * 2f);
+            settings.DepthHalfInches = Mathf.RoundToInt(deckDepth * scale * 2f);
             if (!TransitionBrush.HasVariableDeck(m_EditableSpline))
                 return true;
             var samples = m_EditableSpline.m_ControlPoints;
@@ -995,14 +1208,34 @@ namespace TiltBrush
         internal void SetTransitionSettings(TransitionSettings settings)
         {
             if (!TryGetTransitionSettings(out var current) || settings.IsSelection != current.IsSelection ||
-                settings.IsStandaloneSteel != current.IsStandaloneSteel)
+                settings.Kind != current.Kind)
                 return;
+
+            if (current.Kind == TransitionSettingsKind.PoolCoping)
+            {
+                SetPoolCopingSettings(settings, current);
+                return;
+            }
+
+            var finish = GetChangedTransitionFinish(settings.Finish, current);
+            if (current.Kind == TransitionSettingsKind.PoolTile)
+            {
+                if (finish.HasValue)
+                {
+                    if (current.IsSelection)
+                        ChangeSelectedTileFinish(finish.Value);
+                    else
+                        SetDraftTransitionFinish(finish.Value);
+                }
+                return;
+            }
 
             var options = settings.Options;
             int steelDiameter = TransitionBrush.ClampSteelDiameter(settings.SteelDiameterHalfInches);
-            bool steelChanged = (current.IsStandaloneSteel || options.Coping == TransitionBrush.CopingKind.Steel) &&
+            bool standaloneSteel = current.Kind == TransitionSettingsKind.SteelCoping;
+            bool steelChanged = (standaloneSteel || options.Coping == TransitionBrush.CopingKind.Steel) &&
                 steelDiameter != current.SteelDiameterHalfInches;
-            if (current.IsStandaloneSteel)
+            if (standaloneSteel)
             {
                 if (!steelChanged)
                     return;
@@ -1019,17 +1252,28 @@ namespace TiltBrush
                 TransitionBrush.MinRadiusInches * 2, TransitionBrush.MaxRadiusInches * 2);
             bool radiusChanged = settings.RadiusHalfInches != current.RadiusHalfInches &&
                 radiusHalfInches != current.RadiusHalfInches;
-            if (!featuresChanged && !radiusChanged && !steelChanged)
+            bool autoOrientChanged = settings.AutoOrient != current.AutoOrient;
+            if (!featuresChanged && !radiusChanged && !steelChanged && !finish.HasValue && !autoOrientChanged)
                 return;
 
             if (settings.IsSelection)
             {
                 ChangeSelectedTransitionSettings(featuresChanged ? options : null,
                     radiusChanged ? radiusHalfInches : null, deckDepthSteps: 0,
-                    steelDiameterHalfInches: steelChanged ? steelDiameter : null);
+                    steelDiameterHalfInches: steelChanged ? steelDiameter : null, finish: finish,
+                    autoOrient: autoOrientChanged ? settings.AutoOrient : null);
                 return;
             }
 
+            if (autoOrientChanged)
+            {
+                PauseSplineInput();
+                EatInput();
+                BeginSplineKnotEdit();
+                m_DraftSplineAutoOrient = settings.AutoOrient;
+                RecordSplineDraftEdit();
+                m_SplinePreviewDirty = true;
+            }
             if (radiusChanged)
             {
                 PointerManager.m_Instance.SetTransitionRadiusHalfInches(radiusHalfInches);
@@ -1042,10 +1286,79 @@ namespace TiltBrush
                 if (!SplineHasDeck && IsDeckDepthAction)
                     m_SplineAction = SplineAction.MoveAndRotate;
                 m_SplinePreviewDirty = true;
-                UpdateSplineBrushPreview();
             }
+            if (featuresChanged || autoOrientChanged)
+                UpdateSplineBrushPreview();
             if (steelChanged)
                 SetDraftSteelDiameter(steelDiameter);
+            if (finish.HasValue)
+                SetDraftTransitionFinish(finish.Value);
+        }
+
+        private TransitionFinishSettings? GetChangedTransitionFinish(TransitionFinishSettings requested,
+            TransitionSettings current)
+        {
+            // These inputs come from controls with explicit measurements. Zero only means
+            // "legacy default" in stored stroke data, not when an arrow steps below the limit.
+            requested.PoolRadiusHalfInches = Mathf.Max(TransitionBrush.MinPoolCopingRadiusHalfInches,
+                requested.PoolRadiusHalfInches);
+            requested.PoolDepthHalfInches = Mathf.Max(TransitionBrush.MinPoolCopingDepthHalfInches,
+                requested.PoolDepthHalfInches);
+            var normalized = TransitionBrush.ClampFinish(requested);
+            var result = SplineFinish;
+            bool changed = false;
+            if (current.Kind == TransitionSettingsKind.Ramp && current.Options.Coping == TransitionBrush.CopingKind.Pool)
+            {
+                if (normalized.PoolRadiusHalfInches != current.Finish.PoolRadiusHalfInches)
+                {
+                    result.PoolRadiusHalfInches = normalized.PoolRadiusHalfInches;
+                    changed = true;
+                }
+                if (normalized.PoolDepthHalfInches != current.Finish.PoolDepthHalfInches)
+                {
+                    result.PoolDepthHalfInches = normalized.PoolDepthHalfInches;
+                    changed = true;
+                }
+            }
+            if (current.Kind == TransitionSettingsKind.PoolTile || current.Options.Tile)
+            {
+                if (normalized.TileRepeatPercent != current.Finish.TileRepeatPercent)
+                {
+                    result.TileRepeatPercent = normalized.TileRepeatPercent;
+                    changed = true;
+                }
+                if (!normalized.TileColor.Equals(current.Finish.TileColor))
+                {
+                    result.TileColor = normalized.TileColor;
+                    changed = true;
+                }
+            }
+            return changed ? result : null;
+        }
+
+        private void SetDraftTransitionFinish(TransitionFinishSettings value)
+        {
+            s_NewTransitionFinish = value;
+            PlayerPrefs.SetString(kTransitionFinishPreference, JsonUtility.ToJson(value));
+            PlayerPrefs.Save();
+            m_SplinePreviewDirty = true;
+            UpdateSplineBrushPreview();
+        }
+
+        private void ChangeSelectedTileFinish(TransitionFinishSettings finish)
+        {
+            RefreshEditableSpline();
+            if (m_EditableSpline == null ||
+                TransitionBrush.StyleFor(m_SplineEditBrush) != TransitionBrush.SweepStyle.PoolTile)
+                return;
+
+            PauseSplineInput();
+            var stroke = m_EditableSpline;
+            var points = (PointerManager.ControlPoint[])stroke.m_ControlPoints.Clone();
+            m_SplineMemory.PerformAndRecordCommand(new ModifyStrokePointsCommand(stroke, points,
+                stroke.m_Flags, stroke.m_BrushSize, stroke.m_SplineControlPoints, finish));
+            LoadSavedSplineKnots();
+            EatInput();
         }
 
         private void SetDraftSteelDiameter(int halfInches)
@@ -1057,7 +1370,8 @@ namespace TiltBrush
 
         private void StepStandaloneSteelDiameter(int steps)
         {
-            if (TryGetTransitionSettings(out var current) && current.IsStandaloneSteel && current.IsSelection)
+            if (TryGetTransitionSettings(out var current) && current.Kind == TransitionSettingsKind.SteelCoping &&
+                current.IsSelection)
             {
                 int diameter = TransitionBrush.ClampSteelDiameter(current.SteelDiameterHalfInches + steps);
                 if (diameter != current.SteelDiameterHalfInches)
@@ -1087,8 +1401,16 @@ namespace TiltBrush
 
         internal void StepTransitionDeckDepth(int direction)
         {
-            if (direction == 0 || !TryGetTransitionSettings(out var settings) || settings.IsStandaloneSteel)
+            if (direction == 0 || !TryGetTransitionSettings(out var settings) ||
+                settings.Kind is TransitionSettingsKind.SteelCoping or TransitionSettingsKind.PoolTile)
                 return;
+            if (settings.Kind == TransitionSettingsKind.PoolCoping)
+            {
+                var current = settings;
+                settings.DepthHalfInches += direction;
+                SetPoolCopingSettings(settings, current);
+                return;
+            }
             if (settings.IsSelection)
             {
                 ChangeSelectedTransitionSettings(null, null, direction);
@@ -1104,6 +1426,38 @@ namespace TiltBrush
             }
         }
 
+        private void SetPoolCopingSettings(TransitionSettings settings, TransitionSettings current)
+        {
+            int radius = settings.RadiusHalfInches == current.RadiusHalfInches ? current.RadiusHalfInches :
+                TransitionBrush.ClampPoolCopingRadius(settings.RadiusHalfInches);
+            int depth = TransitionBrush.ClampPoolCopingDepth(settings.DepthHalfInches);
+            if (radius == current.RadiusHalfInches && depth == current.DepthHalfInches)
+                return;
+
+            if (current.IsSelection)
+            {
+                RefreshEditableSpline();
+                if (m_EditableSpline == null || !TransitionBrush.IsStandalonePoolCoping(m_SplineEditBrush))
+                    return;
+                PauseSplineInput();
+                var stroke = m_EditableSpline;
+                var flags = TransitionBrush.FlagsWithPoolCopingDimensions(stroke.m_Flags, depth);
+                var points = (PointerManager.ControlPoint[])stroke.m_ControlPoints.Clone();
+                float size = radius == current.RadiusHalfInches ? TransitionBrush.PoolCopingBaseRadius(stroke) :
+                    radius * 0.5f * TransitionBrush.UnitsPerInch / stroke.m_BrushScale;
+                m_SplineMemory.PerformAndRecordCommand(
+                    new ModifyStrokePointsCommand(stroke, points, flags, size, stroke.m_SplineControlPoints));
+                LoadSavedSplineKnots();
+                EatInput();
+                return;
+            }
+
+            TransitionBrush.PoolCopingDepthHalfInches = depth;
+            PointerManager.m_Instance.SetPoolCopingRadiusHalfInches(radius);
+            PlayerPrefs.Save();
+            UpdateSplineBrushPreview();
+        }
+
         private float SelectedSplineDeckDepthInches => SelectedTransitionDeckDepthAtSample(0);
 
         private float SelectedTransitionDeckDepthAtSample(int index)
@@ -1117,7 +1471,8 @@ namespace TiltBrush
         }
 
         private void ChangeSelectedTransitionSettings(TransitionBrush.SurfaceOptions? options,
-            int? radiusHalfInches, int deckDepthSteps, int? steelDiameterHalfInches = null)
+            int? radiusHalfInches, int deckDepthSteps, int? steelDiameterHalfInches = null,
+            TransitionFinishSettings? finish = null, bool? autoOrient = null)
         {
             RefreshEditableSpline();
             if (!m_EditingTransitionSpline || m_EditableSpline == null)
@@ -1126,11 +1481,15 @@ namespace TiltBrush
             PauseSplineInput();
             var stroke = m_EditableSpline;
             var flags = stroke.m_Flags;
-            bool preserveDepth = !TransitionBrush.HasVariableDeck(stroke);
+            bool preserveDepth = !TransitionBrush.HasVariableDeck(stroke) &&
+                (options.HasValue || radiusHalfInches.HasValue || steelDiameterHalfInches.HasValue || deckDepthSteps != 0);
             if (options.HasValue)
                 flags = TransitionBrush.FlagsWithSurfaceOptions(flags, options.Value);
             if (steelDiameterHalfInches.HasValue)
                 flags = TransitionBrush.FlagsWithSteelDiameter(flags, steelDiameterHalfInches.Value);
+            if (autoOrient is bool enabled)
+                flags = enabled ? flags | SketchMemoryScript.StrokeFlags.SplineAutoOrient :
+                    flags & ~SketchMemoryScript.StrokeFlags.SplineAutoOrient;
             var points = (PointerManager.ControlPoint[])stroke.m_ControlPoints.Clone();
             var authoredPoints = stroke.m_SplineControlPoints;
             bool depthChanged = false;
@@ -1171,11 +1530,13 @@ namespace TiltBrush
             float size = radiusHalfInches.HasValue
                 ? radiusHalfInches.Value * 0.5f * TransitionBrush.UnitsPerInch / stroke.m_BrushScale
                 : stroke.m_BrushSize;
-            if (!depthChanged && Mathf.Approximately(size, stroke.m_BrushSize) && flags == stroke.m_Flags)
+            if (!depthChanged && Mathf.Approximately(size, stroke.m_BrushSize) && flags == stroke.m_Flags &&
+                !finish.HasValue)
                 return;
-            flags |= SketchMemoryScript.StrokeFlags.TransitionVariableDeck;
+            if (preserveDepth || deckDepthSteps != 0)
+                flags |= SketchMemoryScript.StrokeFlags.TransitionVariableDeck;
             m_SplineMemory.PerformAndRecordCommand(
-                new ModifyStrokePointsCommand(stroke, points, flags, size, authoredPoints));
+                new ModifyStrokePointsCommand(stroke, points, flags, size, authoredPoints, finish));
             LoadSavedSplineKnots();
             if (!IsSplineActionAvailable(m_SplineAction))
                 m_SplineAction = SplineAction.MoveAndRotate;
@@ -1313,7 +1674,8 @@ namespace TiltBrush
             var brush = BrushCatalog.m_Instance.GetBrush(stroke.m_BrushGuid);
             return !ModularCopingBrush.IsModular(brush) && (SplineCurve.IsEditable(stroke) ||
                 (stroke.m_ControlPoints?.Length >= 2 && (TransitionBrush.IsTransition(brush) ||
-                    TransitionBrush.IsStandaloneSteelCoping(brush))));
+                    TransitionBrush.IsStandaloneSteelCoping(brush) || TransitionBrush.IsStandalonePoolCoping(brush) ||
+                    TransitionBrush.StyleFor(brush) == TransitionBrush.SweepStyle.PoolTile)));
         }
 
         private void OpenSavedSpline(Stroke stroke)
@@ -1323,7 +1685,7 @@ namespace TiltBrush
             m_EditableSpline = stroke;
             m_SplineAction = SplineAction.MoveAndRotate;
             LoadSavedSplineKnots();
-            if (m_EditingTransitionSpline || TransitionBrush.IsStandaloneSteelCoping(m_SplineEditBrush))
+            if (HasSplineBrushSettings(m_SplineEditBrush))
                 m_TransitionSettingsOpenedForPlacement = false;
             if (BrushController.m_Instance.SetActiveBrushFromSpline(m_SplineEditBrush))
                 m_DraftSplineSurfaceOptions = null;
@@ -1338,7 +1700,7 @@ namespace TiltBrush
             if (!CanSelectSplineStroke(m_EditableSpline))
             {
                 m_EditableSpline = null;
-                m_SplineAction = SplineAction.MoveAndRotate;
+                m_SplineAction = SplineAction.Draw;
                 LoadSavedSplineKnots();
             }
             else if (m_LastAppliedSplinePoints != m_EditableSpline.m_ControlPoints ||
@@ -1429,6 +1791,8 @@ namespace TiltBrush
                 brush.ResetBrushForPreview(start);
             }
             brush.SetStrokeData(SplineEditData);
+            if (brush is SlabBrush slab)
+                slab.PreviewClosedSweep = m_SplineClosed;
             if (m_EditingTransitionSpline && brush is TransitionBrush transition)
             {
                 transition.PreviewStartDeckPressure = SplineDeckPressure(0);
@@ -1491,10 +1855,15 @@ namespace TiltBrush
         {
             if (!m_SplinePreviewDirty || m_LastAppliedSplinePoints == null)
                 return;
-            if (!HasValidSplineSamples)
+            bool exceedsBudget = SlabBrush.IsSlab(m_SplineEditBrush) &&
+                SlabBrush.ExceedsBudget(m_SplineStrokePoints, m_EditableSpline.m_SlabDimensions,
+                    m_EditableSpline.m_BrushScale, m_SplineClosed);
+            if (!HasValidSplineSamples || exceedsBudget)
             {
                 RestoreSavedSplineGeometry();
                 LoadSavedSplineKnots();
+                if (exceedsBudget)
+                    ShowSplineHint("Increase slab grid spacing or shorten the curve");
                 return;
             }
             var points = new PointerManager.ControlPoint[m_SplineStrokePoints.Count];
@@ -1529,8 +1898,17 @@ namespace TiltBrush
 
         private bool CommitSpline()
         {
+            m_SlabDraftExceedsBudget = false;
             if (!HasValidSplineSamples)
                 return false;
+
+            var descriptor = SplineBrush;
+            bool isSlab = SlabBrush.IsSlab(descriptor);
+            if (isSlab && SlabBrush.ExceedsBudget(m_SplineStrokePoints, NewSlabDimensions, 1f, m_SplineClosed))
+            {
+                m_SlabDraftExceedsBudget = true;
+                return false;
+            }
 
             // Stamp the completed curve at commit time so sketch playback stays ordered.
             uint time = (uint)(App.Instance.CurrentSketchTime * 1000);
@@ -1542,7 +1920,6 @@ namespace TiltBrush
             }
 
             UpdateDraftSplineAppearance(PointerManager.m_Instance.MainPointer);
-            var descriptor = SplineBrush;
             var flags = SketchMemoryScript.StrokeFlags.None;
             var controls = m_SplineKnots.ToArray();
             if (TransitionBrush.IsTransition(descriptor))
@@ -1562,6 +1939,8 @@ namespace TiltBrush
             if (TransitionBrush.IsStandaloneSteelCoping(descriptor) ||
                 (TransitionBrush.IsTransition(descriptor) && SplineSurfaceOptions.Coping == TransitionBrush.CopingKind.Steel))
                 flags = TransitionBrush.FlagsWithSteelDiameter(flags, TransitionBrush.SteelDiameterHalfInches);
+            if (TransitionBrush.IsStandalonePoolCoping(descriptor))
+                flags = TransitionBrush.FlagsWithPoolCopingDimensions(flags, TransitionBrush.PoolCopingDepthHalfInches);
             var stroke = new Stroke
             {
                 m_Type = Stroke.Type.NotCreated,
@@ -1569,6 +1948,10 @@ namespace TiltBrush
                 m_BrushGuid = descriptor.m_Guid,
                 m_BrushSize = m_DraftSplineSize,
                 m_Flags = flags,
+                m_TransitionFinish = TransitionBrush.IsTransition(descriptor) ||
+                    TransitionBrush.StyleFor(descriptor) == TransitionBrush.SweepStyle.PoolTile
+                        ? NewTransitionFinish : default,
+                m_SlabDimensions = isSlab ? NewSlabDimensions : default,
                 m_BrushScale = 1,
                 m_Color = m_DraftSplineColor,
                 m_ControlPoints = points,
@@ -1594,6 +1977,10 @@ namespace TiltBrush
                 return;
             if (TransitionBrush.IsStandaloneSteelCoping(m_DraftSplineDescriptor))
                 m_DraftSplineSize = TransitionBrush.SteelDiameterInches * TransitionBrush.UnitsPerInch;
+            else if (TransitionBrush.IsStandalonePoolCoping(m_DraftSplineDescriptor))
+                m_DraftSplineSize = TransitionBrush.PoolCopingRadiusHalfInches * 0.5f * TransitionBrush.UnitsPerInch;
+            else if (GetMeasuredBrushDimension(m_DraftSplineDescriptor).HasValue)
+                m_DraftSplineSize = pointer.BrushSizeAbsolute / m_SplineCanvas.Pose.scale;
             else if (!TransitionBrush.IsTransition(m_DraftSplineDescriptor))
                 m_DraftSplineSize = pointer.BrushSizeAbsolute;
             m_DraftSplineColor = App.BrushColor.CurrentColor;
@@ -1678,7 +2065,7 @@ namespace TiltBrush
             if (m_SplineMemory != null)
                 m_SplineMemory.SketchClearing -= OnSplineSketchClearing;
             m_SplineMemory = null;
-            m_SplineAction = SplineAction.MoveAndRotate;
+            m_SplineAction = SplineAction.Draw;
             m_SplineClosed = false;
             m_SplineCanvas = null;
             m_SplinePreviewDirty = false;
@@ -1723,9 +2110,19 @@ namespace TiltBrush
             return true;
         }
 
+        private static bool HasSplineBrushSettings(BrushDescriptor brush) =>
+            SlabBrush.IsSlab(brush) || TransitionBrush.IsTransition(brush) || TransitionBrush.IsStandaloneSteelCoping(brush) ||
+            TransitionBrush.IsStandalonePoolCoping(brush) ||
+            TransitionBrush.StyleFor(brush) == TransitionBrush.SweepStyle.PoolTile || GetMeasuredBrushDimension(brush).HasValue;
+
         private void UpdateTransitionSettingsPanel(bool canOpen)
         {
-            if (!TransitionBrush.IsTransition(SplineBrush) && !TransitionBrush.IsStandaloneSteelCoping(SplineBrush))
+            const BasePanel.PanelType panelType = BasePanel.PanelType.TransitionSettings;
+            var panels = PanelManager.m_Instance;
+            if (panels.IsMobileManagedDock(panelType))
+                return;
+
+            if (!HasSplineBrushSettings(SplineBrush))
             {
                 HideTransitionSettingsPanel();
                 return;
@@ -1734,11 +2131,9 @@ namespace TiltBrush
             if (!canOpen || m_TransitionSettingsOpenedForPlacement)
                 return;
 
-            var panels = PanelManager.m_Instance;
             if (!panels.StandardActive() || !panels.GazePanelsAreVisible())
                 return;
 
-            const BasePanel.PanelType panelType = BasePanel.PanelType.TransitionSettings;
             if (!panels.IsPanelOpen(panelType))
             {
                 var panel = panels.GetPanelByType(panelType);
@@ -1795,7 +2190,6 @@ namespace TiltBrush
                 SplineAction.DeckDepth => m_SplineKnots.Count > 0 && SplineHasDeck,
                 SplineAction.ToggleLoop => m_SplineClosed || m_SplineKnots.Count >= 3,
                 SplineAction.NewSpline => true,
-                SplineAction.ToggleAutoOrient => CanEditSelectedSplineKnots,
                 SplineAction.SelectCurve => true,
                 _ => false,
             };
@@ -1803,7 +2197,7 @@ namespace TiltBrush
 
         internal bool IsSplineActionSelected(SplineAction action) => action switch
         {
-            SplineAction.ToggleLoop or SplineAction.NewSpline or SplineAction.ToggleAutoOrient => false,
+            SplineAction.ToggleLoop or SplineAction.NewSpline => false,
             _ => action == m_SplineAction,
         };
 
@@ -1832,47 +2226,10 @@ namespace TiltBrush
                 if (ToggleSplineLoop())
                     m_SplineAction = SplineAction.MoveAndRotate;
             }
-            else if (action == SplineAction.ToggleAutoOrient)
-            {
-                ToggleSplineAutoOrient();
-            }
             else
             {
                 m_SplineAction = action;
             }
-        }
-
-        private void ToggleSplineAutoOrient()
-        {
-            if (m_EditableSpline == null)
-            {
-                BeginSplineKnotEdit();
-                m_DraftSplineAutoOrient = !m_DraftSplineAutoOrient;
-                SampleSpline();
-                RecordSplineDraftEdit();
-                return;
-            }
-
-            var flags = SplineEditData.m_Flags ^ SketchMemoryScript.StrokeFlags.SplineAutoOrient;
-            m_SplineHeadingEditData = new StrokeData(m_EditableSpline) { m_Flags = flags };
-            SampleSpline();
-            if (m_SplineStrokePoints.Count == m_LastAppliedSplinePoints.Length)
-            {
-                // A property change should keep the existing path, including older Catmull-Rom curves.
-                for (int i = 0; i < m_SplineStrokePoints.Count; i++)
-                {
-                    var baked = m_LastAppliedSplinePoints[i];
-                    var point = m_SplineStrokePoints[i];
-                    var sample = m_SplineSamples[i];
-                    point.m_Pos = baked.m_Pos;
-                    sample.translation = baked.m_Pos;
-                    if (m_EditingTransitionSpline)
-                        point.m_Orient = baked.m_Orient;
-                    m_SplineStrokePoints[i] = point;
-                    m_SplineSamples[i] = sample;
-                }
-            }
-            ApplySavedSplineEdit();
         }
 
         private bool ToggleSplineLoop()

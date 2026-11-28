@@ -849,8 +849,11 @@ namespace TiltBrush
         public TrTransform ThumbnailCameraTransformInRoomSpace = TrTransform.identity;
         public TrTransform SceneTransformInRoomSpace = TrTransform.identity;
         public int FloorHeightHalfInches;
+        public int SceneScaleTenths;
 
         public bool ShouldSerializeFloorHeightHalfInches() => FloorHeightHalfInches != 0;
+        public bool ShouldSerializeSceneScaleTenths() =>
+            SceneScaleTenths != 0 && SceneScaleTenths != SceneScript.DefaultSceneScaleTenths;
 
         // Callback for JSON.net (name is magic and special)
         public bool ShouldSerializeSceneTransformInRoomSpace()

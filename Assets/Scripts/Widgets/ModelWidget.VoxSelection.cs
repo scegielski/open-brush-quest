@@ -30,6 +30,8 @@ namespace TiltBrush
         internal VoxRegionSelection VoxSelection { get; private set; }
         internal bool HasVoxRegionSelection => VoxSelection != null && VoxSelection.IsValid(this);
         internal bool VoxRegionGrabActive => m_VoxGrabActive;
+        internal TrTransform VoxRegionAppliedGrabPose_GS =>
+            m_VoxGrabGrid * TrTransform.TR(m_VoxTranslation, m_VoxRotation);
         private bool m_VoxGrabActive, m_VoxGrabChanged, m_VoxGrabStampArmed, m_VoxRecordMovements;
         private VoxRegionSelection m_VoxGrabStart, m_VoxUndoState;
         private BaseCommand m_VoxGrabCommand;

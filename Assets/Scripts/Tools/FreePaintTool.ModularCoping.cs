@@ -73,6 +73,11 @@ namespace TiltBrush
 
         private void UpdateModularCopingPlacement(bool canDraw)
         {
+            var panels = PanelManager.m_Instance;
+            bool docked = panels.IsMobileManagedDock(BasePanel.PanelType.ModularCoping);
+            if (docked)
+                panels.SetMobileModularCoping(true);
+
             if (!canDraw || App.ActiveCanvas == null)
             {
                 CancelModularCopingPlacement();
@@ -81,7 +86,7 @@ namespace TiltBrush
 
             if (m_SplineCanvas == null)
                 BeginSplineDraft();
-            if (!m_brushTrigger)
+            if (!docked && !m_brushTrigger)
                 OpenModularCopingPanel();
             int length = ModularCopingLengthPercent;
             if (length == 0)
@@ -311,11 +316,17 @@ namespace TiltBrush
         private void ExitModularCoping()
         {
             CancelModularCopingPlacement();
+            const BasePanel.PanelType panelType = BasePanel.PanelType.ModularCoping;
+            var panels = PanelManager.m_Instance;
+            if (panels != null && panels.IsMobileManagedDock(panelType))
+            {
+                panels.SetMobileModularCoping(false);
+                return;
+            }
+
             if (!m_CopingPanelOpened)
                 return;
             m_CopingPanelOpened = false;
-            const BasePanel.PanelType panelType = BasePanel.PanelType.ModularCoping;
-            var panels = PanelManager.m_Instance;
             if (panels.IsPanelOpen(panelType) && panels.GetPanelByType(panelType) is BasePanel panel)
             {
                 m_CopingPanelPlacement = Coords.AsRoom[panel.transform];

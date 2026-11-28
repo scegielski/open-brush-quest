@@ -169,6 +169,64 @@ namespace TiltBrush
                 Is.EqualTo(5f * inch).Within(kPositionTolerance));
         }
 
+        [Test]
+        public void IntegratedPoolCopingMatchesItsEditedProfilePreview()
+        {
+            const float height = 8f;
+            const float radius = 6f;
+            const float deckDepthInches = 12f;
+            float inch = TransitionBrush.UnitsPerInch;
+            var samples = new[]
+            {
+                TrTransform.T(Vector3.up * height),
+                TrTransform.T(new Vector3(0f, height, 12f))
+            };
+            var finish = new TransitionFinishSettings { PoolRadiusHalfInches = 8, PoolDepthHalfInches = 28 };
+            var mesh = DrawSavedTransition("Transition", samples, radius, 0, deckDepthInches, finish: finish);
+            var vertices = mesh.vertices;
+            var options = TransitionBrush.OptionsFor(TransitionBrush.SweepStyle.PoolTransition);
+            var profile = new TransitionBrush.SurfaceProfile(height, radius);
+            float deckDepth = deckDepthInches * inch;
+            int rows = TransitionBrush.PreviewPointCount(options, deckDepth);
+            var outline = Enumerable.Range(0, rows).Select(row =>
+                TransitionBrush.PreviewPoint(options, profile, row, height, 1f, deckDepth, finish: finish)).ToArray();
+            Assert.That(outline[0].x, Is.EqualTo(-14f * inch - deckDepth).Within(kPositionTolerance));
+            Assert.That(outline[0].y, Is.LessThan(
+                TransitionBrush.PreviewPoint(options, profile, 0, height, 1f, deckDepth).y));
+            foreach (Vector2 point in outline)
+                Assert.That(vertices.Any(vertex => Near(vertex.x, point.x) && Near(vertex.y, point.y) &&
+                    Near(vertex.z, 0f)), Is.True, $"Missing mesh point at preview coordinate {point}.");
+        }
+
+        [TestCase("Transition", 150, 5)]
+        [TestCase("PoolTile", 100, 3)]
+        [TestCase("PoolTile", 75, 2)]
+        public void TileFinishChangesOnlyTheTileMaterialMetadata(string asset, int repeat, int rows)
+        {
+            var samples = new[]
+            {
+                TrTransform.T(Vector3.up * 8f),
+                TrTransform.T(new Vector3(0f, 8f, 12f))
+            };
+            var finish = new TransitionFinishSettings
+            {
+                TileRepeatPercent = repeat,
+                TileColor = new Color32(0x12, 0x34, 0x56, 255)
+            };
+            var legacy = DrawSavedTransition(asset, samples, 6f, 0, 12f);
+            var edited = DrawSavedTransition(asset, samples, 6f, 0, 12f, finish: finish);
+            Assert.That(edited.vertices, Is.EqualTo(legacy.vertices));
+            Assert.That(edited.uv, Is.EqualTo(legacy.uv));
+            var oldMaterials = new List<Vector4>();
+            var newMaterials = new List<Vector4>();
+            legacy.GetUVs(1, oldMaterials);
+            edited.GetUVs(1, newMaterials);
+            var tileMaterial = new Vector4(0f, 0f, -20 * rows, 0x123457);
+            Assert.That(newMaterials, Does.Contain(tileMaterial));
+            Assert.That(newMaterials, Is.EqualTo(oldMaterials.Select(material =>
+                material == Vector4.zero ? tileMaterial : material)));
+        }
+
         [TestCase(4f, 6f)]
         [TestCase(9f, 6f)]
         public void AngularRearWidensTowardTheLevelFloorAndTheDeckOverhangsIt(float height, float radius)
@@ -231,7 +289,8 @@ namespace TiltBrush
         }
 
         private Mesh DrawSavedTransition(string asset, IReadOnlyList<TrTransform> samples, float radius,
-            int turns, float deckInches, TrTransform[] controls = null, bool? draftClosed = null)
+            int turns, float deckInches, TrTransform[] controls = null, bool? draftClosed = null,
+            TransitionFinishSettings finish = default)
         {
             var descriptor = AssetDatabase.LoadAssetAtPath<BrushDescriptor>(
                 $"Assets/Resources/Brushes/Basic/Transition/{asset}.asset");
@@ -256,12 +315,14 @@ namespace TiltBrush
                 var transition = (TransitionBrush)brush;
                 transition.PreviewClosedSweep = draftClosed;
                 transition.NewStrokeAutoOrient = true;
+                transition.NewStrokeFinish = finish;
             }
             else
             {
                 brush.SetStrokeData(new StrokeData
                 {
                     m_Flags = flags,
+                    m_TransitionFinish = finish,
                     m_SplineKnotCount = controls?.Length ?? 0,
                     m_SplineControlPoints = controls,
                     m_ControlPoints = points

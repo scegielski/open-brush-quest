@@ -82,6 +82,8 @@ namespace TiltBrush
             SplineKnotCount = 1 << 7, // int32; baked sample index stride is fixed by SplineCurve
             ControlPointColors = 1 << 16, // Variable-length: Color32[] + ColorControlMode; per-point colors
             SplineControlPoints = 1 << 17, // Variable-length: authored B-spline positions and rotations
+            TransitionFinish = 1 << 18, // Variable-length: pool coping dimensions, tile repeat, and tile color
+            Slab = 1 << 19, // Variable-length: slab dimensions and sculpt heights
         }
 
         [Flags]
@@ -380,6 +382,8 @@ namespace TiltBrush
 
         private const int REQUIRED_SKETCH_VERSION_MIN = 5;
         private const int kSplineControlPointBytes = 7 * sizeof(float);
+        private const int kTransitionFinishBytes = 3 * sizeof(int) + sizeof(uint);
+        private const int kSlabHeaderBytes = 4 * sizeof(int);
 
         private static StrokeExtension GetSplineExtension(StrokeData stroke)
         {
@@ -420,10 +424,85 @@ namespace TiltBrush
             }
             return true;
         }
+
+        private static void WriteTransitionFinish(SketchBinaryWriter writer, TransitionFinishSettings finish)
+        {
+            writer.UInt32(kTransitionFinishBytes);
+            writer.Int32(finish.PoolRadiusHalfInches);
+            writer.Int32(finish.PoolDepthHalfInches);
+            writer.Int32(finish.TileRepeatPercent);
+            Color32 color = finish.TileColor;
+            writer.UInt32(color.r | ((uint)color.g << 8) | ((uint)color.b << 16) | ((uint)color.a << 24));
+        }
+
+        private static bool ReadTransitionFinish(SketchBinaryReader reader, StrokeData stroke)
+        {
+            uint bytes = reader.UInt32();
+            if (bytes != kTransitionFinishBytes)
+                return reader.Skip(bytes);
+
+            var finish = new TransitionFinishSettings
+            {
+                PoolRadiusHalfInches = reader.Int32(),
+                PoolDepthHalfInches = reader.Int32(),
+                TileRepeatPercent = reader.Int32(),
+            };
+            uint rgba = reader.UInt32();
+            finish.TileColor = new Color32((byte)rgba, (byte)(rgba >> 8),
+                (byte)(rgba >> 16), (byte)(rgba >> 24));
+            stroke.m_TransitionFinish = finish;
+            return true;
+        }
+
+        private static bool HasSlabExtension(StrokeData stroke) =>
+            stroke.m_SlabDimensions.WidthHalfInches != 0 || stroke.m_SlabDimensions.GridHalfInches != 0 ||
+            stroke.m_SlabSculpt?.HasValidShape == true;
+
+        private static void WriteSlab(SketchBinaryWriter writer, StrokeData stroke)
+        {
+            var sculpt = stroke.m_SlabSculpt;
+            int count = sculpt?.HasValidShape == true ? sculpt.Heights.Length : 0;
+            writer.UInt32((uint)(kSlabHeaderBytes + count * sizeof(float)));
+            writer.Int32(stroke.m_SlabDimensions.WidthHalfInches);
+            writer.Int32(stroke.m_SlabDimensions.GridHalfInches);
+            writer.Int32(count > 0 ? sculpt.Rows : 0);
+            writer.Int32(count > 0 ? sculpt.Columns : 0);
+            for (int i = 0; i < count; i++)
+                writer.Float(sculpt.Heights[i]);
+        }
+
+        private static bool ReadSlab(SketchBinaryReader reader, StrokeData stroke)
+        {
+            uint bytes = reader.UInt32();
+            if (bytes < kSlabHeaderBytes || bytes > kSlabHeaderBytes + SlabSculptData.MaxVertices * sizeof(float) ||
+                bytes % sizeof(float) != 0)
+                return reader.Skip(bytes);
+
+            stroke.m_SlabDimensions = new SlabDimensions
+            {
+                WidthHalfInches = reader.Int32(),
+                GridHalfInches = reader.Int32(),
+            };
+            int rows = reader.Int32();
+            int columns = reader.Int32();
+            uint heightBytes = bytes - kSlabHeaderBytes;
+            if (rows < 2 || columns < 2 || (long)rows * columns != heightBytes / sizeof(float))
+                return reader.Skip(heightBytes);
+
+            var heights = new float[rows * columns];
+            for (int i = 0; i < heights.Length; i++)
+            {
+                float height = reader.Float();
+                heights[i] = float.IsFinite(height) ? height : 0;
+            }
+            stroke.m_SlabSculpt = new SlabSculptData { Rows = rows, Columns = columns, Heights = heights };
+            return true;
+        }
+
         private const int REQUIRED_SKETCH_VERSION_MAX = 6;
         private static readonly uint SKETCH_SENTINEL = 0xc576a5cd; // introduced at v5
         // 5: added sketch sentinel, explicit version
-        // 6: reserved for when we add a length-prefixed stroke extension, or more header data
+        // 6: reserved for header changes. Version 5 readers can skip unknown length-prefixed stroke fields.
         private static readonly int SKETCH_VERSION = 5;
 
         static public void RuntimeSelfCheck()
@@ -555,13 +634,13 @@ namespace TiltBrush
                 writer.Int32(brushIndex);
                 writer.Color(stroke.m_Color);
                 writer.Float(stroke.m_BrushSize);
-                // Bump SKETCH_VERSION to >= 6 and remove this comment if any
-                // length-prefixed stroke extensions are added
                 StrokeExtension strokeExtensionMask = StrokeExtension.Flags | StrokeExtension.Seed;
                 if (stroke.m_BrushScale != 1) { strokeExtensionMask |= StrokeExtension.Scale; }
                 if (stroke.Group != SketchGroupTag.None) { strokeExtensionMask |= StrokeExtension.Group; }
                 strokeExtensionMask |= StrokeExtension.Layer;
                 strokeExtensionMask |= GetSplineExtension(stroke);
+                if (stroke.m_TransitionFinish.HasOverrides) { strokeExtensionMask |= StrokeExtension.TransitionFinish; }
+                if (HasSlabExtension(stroke)) { strokeExtensionMask |= StrokeExtension.Slab; }
                 if (stroke.m_OverrideColors != null) { strokeExtensionMask |= StrokeExtension.ControlPointColors; }
                 uint symmetryGroupId = symmetryTable?.GetGroupId(stroke) ?? 0;
                 if (symmetryGroupId != 0)
@@ -653,6 +732,10 @@ namespace TiltBrush
 
                 if ((strokeExtensionMask & StrokeExtension.SplineControlPoints) != 0)
                     WriteSplineControlPoints(writer, stroke.m_SplineControlPoints);
+                if ((strokeExtensionMask & StrokeExtension.TransitionFinish) != 0)
+                    WriteTransitionFinish(writer, stroke.m_TransitionFinish);
+                if ((strokeExtensionMask & StrokeExtension.Slab) != 0)
+                    WriteSlab(writer, stroke);
 
                 // Control points
                 writer.Int32(stroke.m_ControlPoints.Length);
@@ -718,6 +801,8 @@ namespace TiltBrush
                 if (stroke.Group != SketchGroupTag.None) { strokeExtensionMask |= StrokeExtension.Group; }
                 strokeExtensionMask |= StrokeExtension.Layer;
                 strokeExtensionMask |= GetSplineExtension(stroke);
+                if (stroke.m_TransitionFinish.HasOverrides) { strokeExtensionMask |= StrokeExtension.TransitionFinish; }
+                if (HasSlabExtension(stroke)) { strokeExtensionMask |= StrokeExtension.Slab; }
                 if (stroke.m_OverrideColors != null) { strokeExtensionMask |= StrokeExtension.ControlPointColors; }
                 uint symmetryGroupId = symmetryTable?.GetGroupId(stroke) ?? 0;
                 if (symmetryGroupId != 0)
@@ -809,6 +894,10 @@ namespace TiltBrush
 
                 if ((strokeExtensionMask & StrokeExtension.SplineControlPoints) != 0)
                     WriteSplineControlPoints(writer, stroke.m_SplineControlPoints);
+                if ((strokeExtensionMask & StrokeExtension.TransitionFinish) != 0)
+                    WriteTransitionFinish(writer, stroke.m_TransitionFinish);
+                if ((strokeExtensionMask & StrokeExtension.Slab) != 0)
+                    WriteSlab(writer, stroke);
 
                 // Control points
                 writer.Int32(stroke.m_ControlPoints.Length);
@@ -1067,6 +1156,12 @@ namespace TiltBrush
                         case StrokeExtension.SplineControlPoints:
                             if (!ReadSplineControlPoints(reader, stroke)) { return null; }
                             break;
+                        case StrokeExtension.TransitionFinish:
+                            if (!ReadTransitionFinish(reader, stroke)) { return null; }
+                            break;
+                        case StrokeExtension.Slab:
+                            if (!ReadSlab(reader, stroke)) { return null; }
+                            break;
                         default:
                             {
                                 // Skip unknown extension.
@@ -1303,6 +1398,12 @@ namespace TiltBrush
                             break;
                         case StrokeExtension.SplineControlPoints:
                             if (!ReadSplineControlPoints(reader, stroke)) { return null; }
+                            break;
+                        case StrokeExtension.TransitionFinish:
+                            if (!ReadTransitionFinish(reader, stroke)) { return null; }
+                            break;
+                        case StrokeExtension.Slab:
+                            if (!ReadSlab(reader, stroke)) { return null; }
                             break;
                         default:
                             {

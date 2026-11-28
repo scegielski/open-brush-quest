@@ -181,6 +181,21 @@ namespace TiltBrush
         public Bounds GetCanvasBoundingBox(bool onlyActive = false, bool includeWidgets = false)
         {
             var bounds = m_BatchManager.GetBoundsOfAllStrokes(onlyActive);
+            bool hasStrokeBounds = bounds.size != Vector3.zero;
+            foreach (Transform child in transform)
+            {
+                if ((onlyActive && !child.gameObject.activeSelf) ||
+                    !child.TryGetComponent(out SlabBrush slab) || slab.VertexCount == 0 ||
+                    slab.Stroke?.m_Object != child.gameObject)
+                    continue;
+                // Solitary brush vertices, like batched vertices, are in canvas space.
+                var slabBounds = child.GetComponent<MeshFilter>().sharedMesh.bounds;
+                if (hasStrokeBounds)
+                    bounds.Encapsulate(slabBounds);
+                else
+                    bounds = slabBounds;
+                hasStrokeBounds = true;
+            }
 
             if (includeWidgets)
             {

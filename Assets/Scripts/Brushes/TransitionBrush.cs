@@ -45,10 +45,12 @@ namespace TiltBrush
         private const string kRadiusHalfInchesPreference = "TransitionRadiusHalfInches";
         private const string kDeckDepthHalfInchesPreference = "TransitionDeckDepthHalfInches";
         private const string kSteelDiameterHalfInchesPreference = "SteelCopingDiameterHalfInches";
+        private const string kPoolCopingRadiusPreference = "PoolCopingRadiusHalfInches";
+        private const string kPoolCopingDepthPreference = "PoolCopingDepthHalfInches";
         private const string kSweepLeftPreference = "TransitionSweepLeft";
         private const string kOrientationPreference = "TransitionQuarterTurns";
         internal const float UnitsPerInch = 0.0254f * App.METERS_TO_UNITS;
-        private const float kConcreteRepeat = 3f * App.METERS_TO_UNITS;
+        internal const float kConcreteRepeat = 3f * App.METERS_TO_UNITS;
         private const int kCopingRampSegments = 4;
         private const int kNoseSegments = 8;
         private const int kArcSegments = 24;
@@ -73,9 +75,20 @@ namespace TiltBrush
         internal const int MinSteelDiameterHalfInches = 1;
         internal const int MaxSteelDiameterHalfInches = 127;
         private const int kDefaultSteelDiameterHalfInches = (int)(DefaultSteelDiameterInches * 2f);
-        private const int kSteelDiameterShift = 15;
+        internal const int MinPoolCopingRadiusHalfInches = 1;
+        internal const int MaxPoolCopingRadiusHalfInches = 24;
+        internal const int MinPoolCopingDepthHalfInches = 1;
+        internal const int MaxPoolCopingDepthHalfInches = 127;
+        private const int kDefaultPoolCopingRadiusHalfInches = 3;
+        private const int kDefaultPoolCopingDepthHalfInches = 20;
+        private const int kCopingDimensionShift = 15;
         internal const float SteelRadius = DefaultSteelDiameterInches * 0.5f * UnitsPerInch;
         internal const float TileBandWidth = 0.15f * App.METERS_TO_UNITS;
+        internal const int MinTileRows = 1;
+        internal const int MaxTileRows = 12;
+        internal const int DefaultTileRows = 3;
+        private const int kDefaultTileRepeatPercent = 100;
+        private const int kTilesPerRepeatPerRow = 20;
         private const float kMinPositionDelta = 0.0001f;
 
         private readonly List<Knot> m_Stations = new();
@@ -87,6 +100,8 @@ namespace TiltBrush
         internal SurfaceOptions? NewStrokeSurfaceOptions { get; set; }
         internal float? NewStrokeDeckDepthInches { get; set; }
         internal int NewStrokeSteelDiameterHalfInches { get; set; } = kDefaultSteelDiameterHalfInches;
+        internal int? NewStrokePoolCopingDepthHalfInches { get; set; }
+        internal TransitionFinishSettings NewStrokeFinish { get; set; }
         internal float? PreviewStartDeckPressure { get; set; }
         internal Quaternion CurrentControllerOrientation { get; set; }
         internal int QuarterTurns => m_StrokeData == null ? NewStrokeQuarterTurns :
@@ -162,6 +177,10 @@ namespace TiltBrush
 
         internal static bool IsStandaloneSteelCoping(BrushDescriptor brush) => StyleFor(brush) == SweepStyle.SteelCoping;
 
+        internal static bool IsStandalonePoolCoping(BrushDescriptor brush) => StyleFor(brush) == SweepStyle.PoolCoping;
+
+        internal static bool IsStandalonePoolTile(BrushDescriptor brush) => StyleFor(brush) == SweepStyle.PoolTile;
+
         internal static bool HasSteelCoping(BrushDescriptor brush, StrokeData stroke = null) =>
             IsStandaloneSteelCoping(brush) || OptionsFor(brush, stroke).Coping == CopingKind.Steel;
 
@@ -179,19 +198,108 @@ namespace TiltBrush
         internal static StrokeFlags FlagsWithSteelDiameter(StrokeFlags flags, int halfInches)
         {
             halfInches = ClampSteelDiameter(halfInches);
-            var encoded = halfInches == kDefaultSteelDiameterHalfInches
-                ? StrokeFlags.None : (StrokeFlags)(halfInches << kSteelDiameterShift);
-            return (flags & ~StrokeFlags.SteelCopingDiameterMask) | encoded;
+            return FlagsWithCopingDimension(flags, halfInches == kDefaultSteelDiameterHalfInches ? 0 : halfInches);
         }
 
         internal static int SteelDiameterHalfInchesFor(StrokeData stroke)
         {
-            var flags = stroke?.m_Flags ?? StrokeFlags.None;
-            int encoded = (int)(flags & StrokeFlags.SteelCopingDiameterMask) >> kSteelDiameterShift;
+            int encoded = CopingDimensionHalfInchesFor(stroke);
             return encoded == 0 ? kDefaultSteelDiameterHalfInches : encoded;
         }
 
         internal static float SteelDiameterInchesFor(StrokeData stroke) => SteelDiameterHalfInchesFor(stroke) * 0.5f;
+
+        internal static int PoolCopingRadiusHalfInches
+        {
+            get => ClampPoolCopingRadius(PlayerPrefs.GetInt(kPoolCopingRadiusPreference, kDefaultPoolCopingRadiusHalfInches));
+            set => PlayerPrefs.SetInt(kPoolCopingRadiusPreference, ClampPoolCopingRadius(value));
+        }
+
+        internal static float PoolCopingRadiusInches => PoolCopingRadiusHalfInches * 0.5f;
+
+        internal static int PoolCopingDepthHalfInches
+        {
+            get => ClampPoolCopingDepth(PlayerPrefs.GetInt(kPoolCopingDepthPreference, kDefaultPoolCopingDepthHalfInches));
+            set => PlayerPrefs.SetInt(kPoolCopingDepthPreference, ClampPoolCopingDepth(value));
+        }
+
+        internal static int ClampPoolCopingRadius(int halfInches) =>
+            Mathf.Clamp(halfInches, MinPoolCopingRadiusHalfInches, MaxPoolCopingRadiusHalfInches);
+
+        internal static int ClampPoolCopingDepth(int halfInches) =>
+            Mathf.Clamp(halfInches, MinPoolCopingDepthHalfInches, MaxPoolCopingDepthHalfInches);
+
+        internal static TransitionFinishSettings DefaultFinish => new()
+        {
+            PoolRadiusHalfInches = kDefaultPoolCopingRadiusHalfInches,
+            PoolDepthHalfInches = kDefaultPoolCopingDepthHalfInches,
+            TileRepeatPercent = kDefaultTileRepeatPercent
+        };
+
+        internal static int TileRowsForPercent(int percent)
+        {
+            if (percent == 0)
+                return DefaultTileRows;
+
+            // Convert the saved percentage to the nearest whole row, with half rows rounded up.
+            int clamped = Mathf.Clamp(percent, 0, TilePercentForRows(MaxTileRows));
+            int rows = (clamped * DefaultTileRows + kDefaultTileRepeatPercent / 2) / kDefaultTileRepeatPercent;
+            return Mathf.Clamp(rows, MinTileRows, MaxTileRows);
+        }
+
+        internal static int TilePercentForRows(int rows) =>
+            Mathf.RoundToInt(Mathf.Clamp(rows, MinTileRows, MaxTileRows) *
+                (kDefaultTileRepeatPercent / (float)DefaultTileRows));
+
+        internal static TransitionFinishSettings ClampFinish(TransitionFinishSettings finish)
+        {
+            var defaults = DefaultFinish;
+            finish.PoolRadiusHalfInches = finish.PoolRadiusHalfInches == 0 ? defaults.PoolRadiusHalfInches :
+                ClampPoolCopingRadius(finish.PoolRadiusHalfInches);
+            finish.PoolDepthHalfInches = finish.PoolDepthHalfInches == 0 ? defaults.PoolDepthHalfInches :
+                ClampPoolCopingDepth(finish.PoolDepthHalfInches);
+            finish.TileRepeatPercent = TilePercentForRows(TileRowsForPercent(finish.TileRepeatPercent));
+            if (finish.TileColor.a == 0)
+                finish.TileColor = default;
+            else
+                finish.TileColor.a = byte.MaxValue;
+            return finish;
+        }
+
+        private static Vector4 TileMaterial(TransitionFinishSettings finish)
+        {
+            int rows = TileRowsForPercent(finish.TileRepeatPercent);
+            Color32 color = finish.TileColor;
+            if (rows == DefaultTileRows && color.a == 0)
+                return Vector4.zero;
+
+            int count = kTilesPerRepeatPerRow * rows;
+            // Store a whole RGB value in the float32 attribute, reserving zero for inherited tile color.
+            int packedColor = color.a == 0 ? 0 : ((color.r << 16) | (color.g << 8) | color.b) + 1;
+            return new Vector4(0f, 0f, -count, packedColor);
+        }
+
+        internal static StrokeFlags FlagsWithPoolCopingDimensions(StrokeFlags flags, int depthHalfInches) =>
+            FlagsWithCopingDimension(flags, ClampPoolCopingDepth(depthHalfInches));
+
+        // Older strokes used a fixed profile regardless of brush size.
+        internal static float PoolCopingBaseRadius(StrokeData stroke) =>
+            CopingDimensionHalfInchesFor(stroke) == 0 ? kNoseProjection : stroke.m_BrushSize;
+
+        internal static int PoolCopingRadiusHalfInchesFor(StrokeData stroke) =>
+            Mathf.RoundToInt(PoolCopingBaseRadius(stroke) * stroke.m_BrushScale * 2f / UnitsPerInch);
+
+        internal static int PoolCopingDepthHalfInchesFor(StrokeData stroke)
+        {
+            int encoded = CopingDimensionHalfInchesFor(stroke);
+            return encoded == 0 ? kDefaultPoolCopingDepthHalfInches : encoded;
+        }
+
+        private static StrokeFlags FlagsWithCopingDimension(StrokeFlags flags, int halfInches) =>
+            (flags & ~StrokeFlags.CopingDimensionMask) | (StrokeFlags)(halfInches << kCopingDimensionShift);
+
+        private static int CopingDimensionHalfInchesFor(StrokeData stroke) =>
+            (int)((stroke?.m_Flags ?? StrokeFlags.None) & StrokeFlags.CopingDimensionMask) >> kCopingDimensionShift;
 
         private static bool IsTransition(SweepStyle style) =>
             style is SweepStyle.PoolTransition or SweepStyle.UntiledPoolTransition
@@ -282,8 +390,7 @@ namespace TiltBrush
                 bUseTangents = true,
                 uv0Size = 2,
                 uv0Semantic = GeometryPool.Semantic.XyIsUv,
-                uv1Size = 3,
-                uv1Semantic = GeometryPool.Semantic.XyIsUv
+                texcoord1 = new GeometryPool.TexcoordInfo { size = 4, semantic = GeometryPool.Semantic.Unspecified }
             };
         }
 
@@ -308,12 +415,12 @@ namespace TiltBrush
             private readonly CopingProfile m_Coping;
 
             internal SurfaceProfile(float height, float radius, float deckDepth = DefaultDeckDepthInches * UnitsPerInch,
-                bool poolCoping = true)
+                bool poolCoping = true, float copingRadius = kNoseProjection, float copingDepth = kCopingWidth)
             {
                 height = Mathf.Max(0f, height);
                 m_Radius = radius;
-                float drop = poolCoping ? Mathf.Min(kNoseDrop, height * 0.4f) : 0f;
-                float width = poolCoping ? Mathf.Min(kCopingWidth, height * 4f) : 0f;
+                float drop = poolCoping ? Mathf.Min(copingRadius / kNoseProjection * kNoseDrop, height * 0.4f) : 0f;
+                float width = poolCoping ? Mathf.Min(copingDepth, height * 4f) : 0f;
                 m_DeckDepth = poolCoping && height > 0f ? deckDepth : 0f;
                 m_JoinHeight = height - drop;
                 m_FloorRun = radius * Mathf.Sin(ArcAngle(height, radius));
@@ -398,23 +505,22 @@ namespace TiltBrush
                 return new Vector2(projection * Mathf.Sin(angle) + m_JoinRun * dropFraction,
                     m_Height - m_Drop * dropFraction);
             }
-        }
 
-        private static Vector2 StandaloneCopingPoint(int row, out float distance)
-        {
-            // Keep the entire standalone block in the shader's coping region.
-            const float copingUvOffset = 0.001f;
-            if (row == kPoolCopingPoints - 2)
+            internal Vector2 SampleStandalone(int row, out float distance)
             {
-                distance = -copingUvOffset - kCopingWidth;
-                return new Vector2(-kCopingWidth, -kNoseDrop);
+                // Keep the entire standalone block in the shader's coping region.
+                const float copingUvOffset = 0.001f;
+                if (row == kPoolCopingPoints - 2)
+                {
+                    distance = -copingUvOffset - m_Width;
+                    return new Vector2(-m_Width, m_Height - m_Drop);
+                }
+                bool closing = row == kPoolCopingPoints - 1;
+                Vector2 point = Sample(closing ? 0 : row, out distance);
+                distance = closing ? -copingUvOffset - m_Width - (point.y - m_Height + m_Drop)
+                    : distance - copingUvOffset;
+                return point;
             }
-            var profile = new CopingProfile(0f, kCopingWidth, kNoseDrop, 0f);
-            bool closing = row == kPoolCopingPoints - 1;
-            Vector2 point = profile.Sample(closing ? 0 : row, out distance);
-            distance = closing ? -copingUvOffset - kCopingWidth - (point.y + kNoseDrop)
-                : distance - copingUvOffset;
-            return point;
         }
 
         internal static Vector2 SteelProfilePoint(int row, float radius) =>
@@ -425,10 +531,12 @@ namespace TiltBrush
             BodyPointCount(options.Coping == CopingKind.Pool) + 1;
 
         internal static Vector2 PreviewPoint(SurfaceOptions options, SurfaceProfile profile, int row, float height,
-            float scale, float deckDepth, float steelDiameterInches = DefaultSteelDiameterInches)
+            float scale, float deckDepth, float steelDiameterInches = DefaultSteelDiameterInches,
+            TransitionFinishSettings finish = default)
         {
             float tubeRadius = options.Coping == CopingKind.Steel ? steelDiameterInches * 0.5f * UnitsPerInch * scale : 0f;
-            return MakeBodyProfile(options, height, profile.Radius, deckDepth, tubeRadius, scale).Sample(row, out _);
+            return MakeBodyProfile(options, height, profile.Radius, deckDepth, tubeRadius, scale,
+                PoolDimensions(finish, scale)).Sample(row, out _);
         }
 
         internal static Vector3 Across(Vector3 heading, int turns)
@@ -454,16 +562,17 @@ namespace TiltBrush
                 return;
             }
 
+            var finish = m_StrokeData?.m_TransitionFinish ?? NewStrokeFinish;
             if (IsTransition(m_Style))
             {
                 float floor = App.Instance != null ? App.Scene.FloorHeightCanvasUnits : 0f;
                 var options = m_StrokeData == null ? NewStrokeSurfaceOptions ?? OptionsFor(m_Style) :
                     OptionsFor(m_Style, m_StrokeData.m_Flags);
-                BuildSolidTransition(floor, options, radius);
+                BuildSolidTransition(floor, options, radius, finish);
             }
             else
             {
-                BuildStandaloneSweep();
+                BuildStandaloneSweep(finish);
             }
         }
 
@@ -478,9 +587,10 @@ namespace TiltBrush
                 AddStation(m_knots[m_knots.Count - 1], allowVertical);
         }
 
-        private void BuildStandaloneSweep()
+        private void BuildStandaloneSweep(TransitionFinishSettings finish)
         {
             bool steel = m_Style == SweepStyle.SteelCoping;
+            bool pool = m_Style == SweepStyle.PoolCoping;
             int rows = m_Style switch
             {
                 SweepStyle.PoolCoping => kPoolCopingPoints,
@@ -510,6 +620,12 @@ namespace TiltBrush
             float steelDiameter = m_StrokeData == null
                 ? NewStrokeSteelDiameterHalfInches * 0.5f : SteelDiameterInchesFor(m_StrokeData);
             float tubeRadius = steelDiameter * 0.5f * UnitsPerInch * widthScale;
+            int poolDepth = m_StrokeData == null ? NewStrokePoolCopingDepthHalfInches ?? 0 :
+                CopingDimensionHalfInchesFor(m_StrokeData);
+            float poolDrop = poolDepth == 0 ? kNoseDrop : BaseSize_PS * (kNoseDrop / kNoseProjection);
+            var poolProfile = new CopingProfile(0f,
+                poolDepth == 0 ? kCopingWidth : poolDepth * 0.5f * UnitsPerInch, poolDrop, 0f);
+            Vector4 material = steel ? new Vector4(0f, 0f, 1f, 0f) : pool ? Vector4.zero : TileMaterial(finish);
             var vertices = m_geometry.m_Vertices;
             for (int station = 0; station < count; station++)
             {
@@ -527,9 +643,9 @@ namespace TiltBrush
                         point = SteelProfilePoint(row, tubeRadius);
                         profileDistance = row * (2f * Mathf.PI / kTubeSides) * tubeRadius;
                     }
-                    else if (m_Style == SweepStyle.PoolCoping)
+                    else if (pool)
                     {
-                        point = StandaloneCopingPoint(row, out profileDistance) * widthScale;
+                        point = poolProfile.SampleStandalone(row, out profileDistance) * widthScale;
                         profileDistance *= widthScale;
                     }
                     else
@@ -539,7 +655,7 @@ namespace TiltBrush
                     }
                     vertices[first + row] = center + right * point.x + up * point.y;
                     SetUv0(first, row, new Vector2(distance * repeatsPerUnit, profileDistance / kConcreteRepeat));
-                    SetUv1(first, row, steel ? Vector3.forward : Vector3.zero);
+                    SetUv1(first, row, material);
                 }
             }
 

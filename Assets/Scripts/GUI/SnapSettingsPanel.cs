@@ -34,12 +34,18 @@ namespace TiltBrush
     public class SnapSettingsPanel : BasePanel
     {
         private const string kShowHeightPreference = "ShowDrawingHeight";
+        private const string kShowGridPreference = "ShowFloorGrid";
+        private static bool? s_ShowGrid;
 
         [SerializeField] private TextActionButton m_CalibrationButton;
         [SerializeField] private TextMeshPro m_CalibrationHint;
         [SerializeField] private TextMeshPro m_FloorHeightValue;
         [SerializeField] private ActionButton[] m_FloorHeightButtons;
         [SerializeField] private TextActionButton m_ShowHeightButton;
+        [SerializeField] private TextActionButton m_ShowGridButton;
+        [SerializeField] private TextMeshPro m_SceneScaleValue;
+        [SerializeField] private ActionButton m_SceneScaleDecrease;
+        [SerializeField] private ActionButton m_SceneScaleIncrease;
 
         private TextMeshPro m_CalibrationLabel;
         private TextMeshPro m_ShowHeightLabel;
@@ -47,17 +53,21 @@ namespace TiltBrush
         private int? m_DisplayedFloorHeight;
         private bool? m_FloorHeightAvailable;
         private bool? m_DisplayedShowHeight;
+        private (int Tenths, bool Available)? m_DisplayedSceneScale;
 
         public static bool ShowHeight => PlayerPrefs.GetInt(kShowHeightPreference, 1) != 0;
+        public static bool ShowGrid => s_ShowGrid ??= PlayerPrefs.GetInt(kShowGridPreference, 0) != 0;
 
         public override void InitPanel()
         {
             base.InitPanel();
             m_CalibrationLabel = m_CalibrationButton.GetComponentInChildren<TextMeshPro>();
             m_ShowHeightLabel = m_ShowHeightButton.GetComponentInChildren<TextMeshPro>();
+            m_ShowGridButton.SetButtonSelected(ShowGrid);
             UpdateCalibrationControls();
             UpdateFloorHeight();
             UpdateShowHeight();
+            UpdateSceneScale();
         }
 
         private void Update()
@@ -69,6 +79,17 @@ namespace TiltBrush
             UpdateCalibrationControls();
             UpdateFloorHeight();
             UpdateShowHeight();
+            UpdateSceneScale();
+        }
+
+        public void ToggleShowGrid()
+        {
+            bool visible = !ShowGrid;
+            s_ShowGrid = visible;
+            PlayerPrefs.SetInt(kShowGridPreference, visible ? 1 : 0);
+            PlayerPrefs.Save();
+            m_ShowGridButton.SetButtonSelected(visible);
+            SelectionManager.m_Instance?.UpdateSnapGridVisualization();
         }
 
         public void ToggleShowHeight()
@@ -85,7 +106,7 @@ namespace TiltBrush
                 return;
 
             m_ShowHeightButton.SetButtonSelected(showHeight);
-            m_ShowHeightLabel.text = showHeight ? "Show Height: On" : "Show Height: Off";
+            m_ShowHeightLabel.text = showHeight ? "Height On" : "Height Off";
             m_DisplayedShowHeight = showHeight;
         }
 
@@ -114,6 +135,28 @@ namespace TiltBrush
 
             App.Scene.StepFloorHeight(halfInchSteps);
             UpdateFloorHeight();
+        }
+
+        public void StepSceneScale(int tenths)
+        {
+            if (App.Instance != null)
+                App.Scene?.StepSceneScale(tenths);
+            UpdateSceneScale();
+        }
+
+        private void UpdateSceneScale()
+        {
+            var scene = App.Instance != null ? App.Scene : null;
+            int tenths = scene?.SceneScaleTenths ?? SceneScript.DefaultSceneScaleTenths;
+            bool available = scene?.CanEditSceneScale == true;
+            var state = (tenths, available);
+            if (m_DisplayedSceneScale == state)
+                return;
+
+            m_SceneScaleValue.SetText("{0:1}x", tenths / 10f);
+            m_SceneScaleDecrease.SetButtonAvailable(available && tenths > SceneScript.MinSceneScaleTenths);
+            m_SceneScaleIncrease.SetButtonAvailable(available && tenths < SceneScript.MaxSceneScaleTenths);
+            m_DisplayedSceneScale = state;
         }
 
         private void UpdateFloorHeight()
@@ -150,7 +193,7 @@ namespace TiltBrush
             if (m_CalibrationState?.Available != available)
                 m_CalibrationButton.SetButtonAvailable(available);
             m_CalibrationButton.SetButtonSelected(active);
-            m_CalibrationLabel.text = active ? "Finish Calibration" : "Calibrate Grid";
+            m_CalibrationLabel.text = active ? "Finish" : "Calibrate";
             m_CalibrationHint.text = available ? "One grip to move\nTwo grips to rotate" : "";
             m_CalibrationState = state;
         }

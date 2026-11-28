@@ -517,6 +517,12 @@ namespace TiltBrush
             m_WandAttachYOffset_Initial = height;
         }
 
+        internal void SetInitialWandAttachPlacement(float angle, float height)
+        {
+            m_WandAttachAngle_Initial = angle;
+            SetInitialWandAttachHeight(height);
+        }
+
         // Happens at App Start() time.
         virtual public void InitPanel()
         {

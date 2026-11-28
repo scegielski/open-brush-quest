@@ -327,7 +327,8 @@ namespace TiltBrush
         {
             var brush = PointerManager.m_Instance.MainPointer.CurrentBrush;
             bool standaloneSteel = TransitionBrush.IsStandaloneSteelCoping(brush);
-            if (standaloneSteel || TransitionBrush.IsTransition(brush))
+            bool standalonePool = TransitionBrush.IsStandalonePoolCoping(brush);
+            if (standaloneSteel || standalonePool || TransitionBrush.IsTransition(brush))
             {
                 if (m_ConstructionSizeStep * fAdjustAmount < 0)
                     m_ConstructionSizeStep = 0;
@@ -338,6 +339,15 @@ namespace TiltBrush
                     m_ConstructionSizeStep -= increments;
                     if (standaloneSteel)
                         StepStandaloneSteelDiameter(increments);
+                    else if (standalonePool && TryGetTransitionSettings(out var settings) &&
+                        settings.Kind == TransitionSettingsKind.PoolCoping)
+                    {
+                        settings.RadiusHalfInches += increments;
+                        SetTransitionSettings(settings);
+                    }
+                    else if (standalonePool)
+                        PointerManager.m_Instance.SetPoolCopingRadiusHalfInches(
+                            TransitionBrush.PoolCopingRadiusHalfInches + increments);
                     else
                         PointerManager.m_Instance.SetTransitionRadiusHalfInches(
                             TransitionBrush.RadiusHalfInches + increments * 2);

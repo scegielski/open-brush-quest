@@ -1003,6 +1003,27 @@ namespace TiltBrush
             }
         }
 
+        internal void SetExtendedSizeForCurrentBrush(float size)
+        {
+            var brush = MainPointer.CurrentBrush;
+            for (int i = 0; i < m_NumActivePointers; i++)
+            {
+                var pointer = m_Pointers[i].m_Script;
+                if (pointer.CurrentBrush != brush)
+                    continue;
+                pointer.SetExtendedBrushSize(size);
+                pointer.MarkBrushSizeUsed();
+            }
+            App.Switchboard.TriggerBrushSizeChanged();
+        }
+
+        internal void SetDefaultBrushSizes()
+        {
+            for (int i = 0; i < m_NumActivePointers; i++)
+                m_Pointers[i].m_Script.SetDefaultBrushSize();
+            App.Switchboard.TriggerBrushSizeChanged();
+        }
+
         public void MarkAllBrushSizeUsed()
         {
             for (int i = 0; i < m_NumActivePointers; ++i)
@@ -1039,6 +1060,18 @@ namespace TiltBrush
                 var pointer = m_Pointers[i].m_Script;
                 if (TransitionBrush.IsStandaloneSteelCoping(pointer.CurrentBrush))
                     pointer.SetSteelDiameterForCanvas(App.ActiveCanvas.Pose.scale);
+            }
+            App.Switchboard.TriggerBrushSizeChanged();
+        }
+
+        internal void SetPoolCopingRadiusHalfInches(int halfInches)
+        {
+            TransitionBrush.PoolCopingRadiusHalfInches = halfInches;
+            for (int i = 0; i < m_NumActivePointers; i++)
+            {
+                var pointer = m_Pointers[i].m_Script;
+                if (TransitionBrush.IsStandalonePoolCoping(pointer.CurrentBrush))
+                    pointer.SetPoolCopingRadiusForCanvas(App.ActiveCanvas.Pose.scale);
             }
             App.Switchboard.TriggerBrushSizeChanged();
         }

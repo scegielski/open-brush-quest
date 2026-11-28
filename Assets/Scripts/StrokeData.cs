@@ -19,6 +19,46 @@ using UnityEngine;
 
 namespace TiltBrush
 {
+    [Serializable]
+    public struct TransitionFinishSettings
+    {
+        public int PoolRadiusHalfInches;
+        public int PoolDepthHalfInches;
+        public int TileRepeatPercent;
+        public Color32 TileColor;
+
+        // Zero values inherit the legacy brush finish. TileColor uses alpha to distinguish an override.
+        internal bool HasOverrides =>
+            PoolRadiusHalfInches != 0 || PoolDepthHalfInches != 0 || TileRepeatPercent != 0 || TileColor.a != 0;
+    }
+
+    [Serializable]
+    public struct SlabDimensions
+    {
+        public int WidthHalfInches;
+        public int GridHalfInches;
+    }
+
+    [Serializable]
+    public class SlabSculptData
+    {
+        internal const int MaxVertices = 65000;
+
+        public int Rows;
+        public int Columns;
+        public float[] Heights;
+
+        internal bool HasValidShape => Rows >= 2 && Columns >= 2 &&
+            (long)Rows * Columns <= MaxVertices && Heights?.Length == (long)Rows * Columns;
+
+        internal SlabSculptData Clone() => new SlabSculptData
+        {
+            Rows = Rows,
+            Columns = Columns,
+            Heights = (float[])Heights?.Clone(),
+        };
+    }
+
     [System.Serializable]
     public class StrokeData
     {
@@ -36,6 +76,9 @@ namespace TiltBrush
         public int m_SplineKnotCount;
         public TrTransform[] m_SplineControlPoints;
         public SketchMemoryScript.StrokeFlags m_Flags;
+        public TransitionFinishSettings m_TransitionFinish;
+        public SlabDimensions m_SlabDimensions;
+        public SlabSculptData m_SlabSculpt;
         // Seed for deterministic pseudo-random numbers for geometry generation.
         // Not currently serialized.
         public int m_Seed;
@@ -83,6 +126,9 @@ namespace TiltBrush
                 this.m_BrushSize = existing.m_BrushSize;
                 this.m_BrushScale = existing.m_BrushScale;
                 this.m_Flags = existing.m_Flags;
+                this.m_TransitionFinish = existing.m_TransitionFinish;
+                this.m_SlabDimensions = existing.m_SlabDimensions;
+                this.m_SlabSculpt = existing.m_SlabSculpt?.Clone();
                 this.m_Seed = existing.m_Seed;
                 this.m_Group = existing.m_Group;
                 this.m_ControlPoints = new PointerManager.ControlPoint[existing.m_ControlPoints.Length];

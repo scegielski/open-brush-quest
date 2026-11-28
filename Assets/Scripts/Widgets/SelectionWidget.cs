@@ -186,11 +186,16 @@ namespace TiltBrush
                 return -1;
             }
 
-            if (SelectionManager.m_Instance.TryIntersectNonGpuSelectionWidgets(
+            var selection = SelectionManager.m_Instance;
+            if (selection.TryIntersectNonGpuSelectionWidgets(
                     vControllerPos_GS, m_CollisionRadius, out float customIntersectionScore))
             {
                 return customIntersectionScore;
             }
+
+            // Slabs keep their own meshes for sculpting and are absent from the GPU batch query.
+            if (selection.IntersectsSelectedSlabs(vControllerPos_GS, m_CollisionRadius))
+                return 1f;
 
             // If the data we've got is old, delete it all.
             if ((Time.frameCount - m_IntersectionFrame) > 3)
@@ -256,6 +261,7 @@ namespace TiltBrush
 
         protected override void OnUpdate()
         {
+            UpdateTransformReadout();
             if (m_CurrentState == State.Tossed && SelectionTransformed != null)
             {
                 SelectionTransformed(SelectionTransform);
@@ -352,6 +358,7 @@ namespace TiltBrush
         {
             BeginVoxRegionGrab();
             base.OnUserBeginInteracting();
+            BeginTransformReadout();
 
             // Use pin visuals for preventing movement.
             WidgetManager.m_Instance.DestroyWidgetPin(m_Pin);

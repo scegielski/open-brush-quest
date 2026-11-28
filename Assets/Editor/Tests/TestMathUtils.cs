@@ -52,7 +52,7 @@ namespace TiltBrush
             var calibrated = SketchControlsScript.UpdateCalibrationPose(initial,
                 brushBefore, wandBefore, brushAfter, wandAfter);
 
-            Assert.That(calibrated.scale, Is.EqualTo(1f));
+            Assert.That(calibrated.scale, Is.EqualTo(initial.scale));
             Assert.That(calibrated.translation, Is.EqualTo(initial.translation));
             Assert.That(Quaternion.Angle(calibrated.rotation, Quaternion.Euler(0, 105, 0)), Is.LessThan(0.05f));
         }
@@ -61,13 +61,13 @@ namespace TiltBrush
         [TestCase(true)]
         public void GridCalibrationOneGripOnlyTranslates(bool brush)
         {
-            var initial = TrTransform.TR(new Vector3(2, 1, 3), Quaternion.Euler(0, 45, 0));
+            var initial = TrTransform.TRS(new Vector3(2, 1, 3), Quaternion.Euler(0, 45, 0), 0.4f);
             var before = new Vector3(-1, 2, 0);
             var after = new Vector3(3, 4, 6);
             var calibrated = SketchControlsScript.UpdateCalibrationPose(initial,
                 brush ? before : null, brush ? null : before, brush ? after : null, brush ? null : after);
 
-            Assert.That(calibrated.scale, Is.EqualTo(1f));
+            Assert.That(calibrated.scale, Is.EqualTo(initial.scale));
             Assert.That(calibrated.translation, Is.EqualTo(new Vector3(6, 3, 9)));
             Assert.That(calibrated.rotation, Is.EqualTo(initial.rotation));
         }
@@ -82,6 +82,17 @@ namespace TiltBrush
             Assert.That(SketchControlsScript.UpdateCalibrationPose(initial, first, null, second, first), Is.EqualTo(initial));
             Assert.That(SketchControlsScript.UpdateCalibrationPose(initial, first, second, second, null), Is.EqualTo(initial));
             Assert.That(SketchControlsScript.UpdateCalibrationPose(initial, first, null, null, second), Is.EqualTo(initial));
+        }
+
+        [TestCase(0, 10)]
+        [TestCase(1, 1)]
+        [TestCase(13, 13)]
+        [TestCase(20, 20)]
+        [TestCase(21, 20)]
+        [TestCase(-10, 1)]
+        public void SceneScaleMetadataUsesTenthsAndDefaultsToOne(int stored, int expected)
+        {
+            Assert.That(SceneScript.SceneScaleFromMetadata(stored), Is.EqualTo(expected));
         }
 
         [TestCase(1, 11, 0)] // Result is -period

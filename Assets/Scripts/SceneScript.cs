@@ -49,10 +49,16 @@ namespace TiltBrush
         private CanvasScript m_ActiveCanvas;
         private List<CanvasScript> m_LayerCanvases;
         private int m_SavedFloorHeightHalfInches;
+        private int m_SavedSceneScaleTenths = DefaultSceneScaleTenths;
 
+        internal const int DefaultSceneScaleTenths = 10;
+        internal const int MinSceneScaleTenths = 1;
+        internal const int MaxSceneScaleTenths = 20;
         internal int FloorHeightHalfInches { get; private set; }
         internal float FloorHeightCanvasUnits => FloorHeightHalfInches * (0.5f * TransitionBrush.UnitsPerInch);
         internal bool HasFloorHeightEdits => FloorHeightHalfInches != m_SavedFloorHeightHalfInches;
+        internal int SceneScaleTenths { get; private set; } = DefaultSceneScaleTenths;
+        internal bool HasSceneScaleEdits => SceneScaleTenths != m_SavedSceneScaleTenths;
 
         internal bool CanEditFloorHeight => App.Instance != null && App.Instance.IsInStateThatAllowsPainting() &&
             SketchControlsScript.m_Instance?.IsViewOnly != true &&
@@ -77,6 +83,54 @@ namespace TiltBrush
         }
 
         internal void MarkFloorHeightSaved(int halfInches) => m_SavedFloorHeightHalfInches = halfInches;
+
+        internal bool CanEditSceneScale =>
+            CanEditFloorHeight && SketchControlsScript.m_Instance is { IsWorldCalibrationLocked: true, GridCalibrationActive: false };
+
+        internal void StepSceneScale(int tenths)
+        {
+            int scale = (int)Math.Max(MinSceneScaleTenths,
+                Math.Min(MaxSceneScaleTenths, (long)SceneScaleTenths + tenths));
+            if (scale != SceneScaleTenths && CanEditSceneScale)
+                SketchMemoryScript.m_Instance.PerformAndRecordCommand(new SceneScaleCommand(this, scale));
+        }
+
+        internal void RestoreSceneScale(int tenths)
+        {
+            SceneScaleTenths = SceneScaleFromMetadata(tenths);
+            MarkSceneScaleSaved(SceneScaleTenths);
+        }
+
+        internal static int SceneScaleFromMetadata(int tenths) => tenths == 0 ? DefaultSceneScaleTenths :
+            Mathf.Clamp(tenths, MinSceneScaleTenths, MaxSceneScaleTenths);
+
+        internal void MarkSceneScaleSaved(int tenths) => m_SavedSceneScaleTenths = tenths;
+
+        private void ChangeSceneScale(int tenths)
+        {
+            SceneScaleTenths = tenths;
+            var pose = Pose;
+            pose.scale = tenths / 10f;
+            Pose = pose;
+        }
+
+        private sealed class SceneScaleCommand : BaseCommand
+        {
+            private readonly SceneScript m_Scene;
+            private readonly int m_Before;
+            private readonly int m_After;
+
+            public SceneScaleCommand(SceneScript scene, int scale)
+            {
+                m_Scene = scene;
+                m_Before = scene.SceneScaleTenths;
+                m_After = scale;
+            }
+
+            public override bool NeedsSave => true;
+            protected override void OnRedo() => m_Scene.ChangeSceneScale(m_After);
+            protected override void OnUndo() => m_Scene.ChangeSceneScale(m_Before);
+        }
 
         private void ChangeFloorHeight(int halfInches)
         {

@@ -145,6 +145,8 @@ namespace TiltBrush
         private List<Vector3> m_DebugViewControlPoints;
 
         private float? m_LastUsedBrushSize_CS;
+        internal const float DefaultIcingDiameter = 2f * TransitionBrush.UnitsPerInch;
+        private float m_LastIcingDiameter_CS = DefaultIcingDiameter;
 
         private CanvasScript m_SubscribedCanvas;
 
@@ -220,7 +222,7 @@ namespace TiltBrush
 
         private bool m_UseExtendedBrushRange;
         private const float kSmallestExtendedBrush = 0.0001f;
-        private const float kLargestExtendedBrush = 512f;
+        internal const float kLargestExtendedBrush = 512f;
 
         internal void AdjustBrushSize01(float delta, bool useExtendedRange)
         {
@@ -245,6 +247,11 @@ namespace TiltBrush
             float size = t < 0f ? min * Mathf.Exp(t * extensionRate) :
                 t > 1f ? max * Mathf.Exp((t - 1f) * extensionRate) :
                 _ToRadius(Mathf.Lerp(_FromRadius(min), _FromRadius(max), t));
+            SetExtendedBrushSize(size);
+        }
+
+        internal void SetExtendedBrushSize(float size)
+        {
             m_UseExtendedBrushRange = true;
             SetBrushSizeInCurrentRange(size);
         }
@@ -354,6 +361,14 @@ namespace TiltBrush
                 {
                     SetSteelDiameterForCanvas(current.Pose.scale);
                 }
+                else if (TransitionBrush.IsStandalonePoolCoping(m_CurrentBrush))
+                {
+                    SetPoolCopingRadiusForCanvas(current.Pose.scale);
+                }
+                else if (IsIcing(m_CurrentBrush))
+                {
+                    SetExtendedBrushSize(current.Pose.scale * m_LastIcingDiameter_CS);
+                }
                 else if (m_LastUsedBrushSize_CS != null)
                 {
                     SetBrushSizeInCurrentRange(current.Pose.scale * m_LastUsedBrushSize_CS.Value);
@@ -371,6 +386,14 @@ namespace TiltBrush
             {
                 SetSteelDiameterForCanvas(current.scale);
             }
+            else if (TransitionBrush.IsStandalonePoolCoping(m_CurrentBrush))
+            {
+                SetPoolCopingRadiusForCanvas(current.scale);
+            }
+            else if (IsIcing(m_CurrentBrush))
+            {
+                SetExtendedBrushSize(current.scale * m_LastIcingDiameter_CS);
+            }
             else if (m_LastUsedBrushSize_CS != null)
             {
                 SetBrushSizeInCurrentRange(current.scale * m_LastUsedBrushSize_CS.Value);
@@ -382,7 +405,7 @@ namespace TiltBrush
             SetBrush(rOther.m_CurrentBrush);
             m_BrushSizeRange = rOther.m_BrushSizeRange; // remove? handled by SetBrush
             m_UseExtendedBrushRange = rOther.m_UseExtendedBrushRange;
-            if (TransitionBrush.IsTransition(m_CurrentBrush))
+            if (UsesConstructionDimensions(m_CurrentBrush))
                 _SetBrushSizeAbsolute(rOther.BrushSizeAbsolute);
             else
                 SetBrushSizeInCurrentRange(rOther.BrushSizeAbsolute);
@@ -390,6 +413,7 @@ namespace TiltBrush
             m_AllowPreviewLineTimer = rOther.m_AllowPreviewLineTimer;
             m_AllowPreviewLine = rOther.m_AllowPreviewLine;
             m_LastUsedBrushSize_CS = rOther.m_LastUsedBrushSize_CS;
+            m_LastIcingDiameter_CS = rOther.m_LastIcingDiameter_CS;
             SetColor(rOther.m_CurrentColor);
         }
 
@@ -414,9 +438,34 @@ namespace TiltBrush
 
         public void MarkBrushSizeUsed()
         {
-            if (!TransitionBrush.IsTransition(m_CurrentBrush) && !TransitionBrush.IsStandaloneSteelCoping(m_CurrentBrush))
-                m_LastUsedBrushSize_CS = (1 / App.ActiveCanvas.Pose.scale) * BrushSizeAbsolute;
+            if (!UsesConstructionDimensions(m_CurrentBrush))
+                RememberBrushSize(m_CurrentBrush);
         }
+
+        internal void SetDefaultBrushSize()
+        {
+            if (IsIcing(m_CurrentBrush))
+                SetExtendedBrushSize(DefaultIcingDiameter * Coords.CanvasPose.scale);
+            else
+                BrushSize01 = 0.5f;
+            MarkBrushSizeUsed();
+        }
+
+        private void RememberBrushSize(BrushDescriptor brush)
+        {
+            float size = BrushSizeAbsolute / Coords.CanvasPose.scale;
+            if (IsIcing(brush))
+                m_LastIcingDiameter_CS = size;
+            else
+                m_LastUsedBrushSize_CS = size;
+        }
+
+        private static bool IsIcing(BrushDescriptor brush) =>
+            FreePaintTool.GetMeasuredBrushDimension(brush) == FreePaintTool.MeasuredBrushDimension.IcingRadius;
+
+        private static bool UsesConstructionDimensions(BrushDescriptor brush) =>
+            TransitionBrush.IsTransition(brush) || TransitionBrush.IsStandaloneSteelCoping(brush) ||
+            TransitionBrush.IsStandalonePoolCoping(brush);
 
         internal void SetTransitionRadiusForCanvas(float canvasScale)
         {
@@ -426,6 +475,11 @@ namespace TiltBrush
         internal void SetSteelDiameterForCanvas(float canvasScale)
         {
             _SetBrushSizeAbsolute(TransitionBrush.SteelDiameterInches * TransitionBrush.UnitsPerInch * canvasScale);
+        }
+
+        internal void SetPoolCopingRadiusForCanvas(float canvasScale)
+        {
+            _SetBrushSizeAbsolute(TransitionBrush.PoolCopingRadiusInches * TransitionBrush.UnitsPerInch * canvasScale);
         }
 
         void Update()
@@ -937,8 +991,13 @@ namespace TiltBrush
                     ? m_ToolScriptPreviewColor ?? m_CurrentColor
                     : m_CurrentColor;
                 m_PreviewLine.SetPreviewProperties(previewColor, m_CurrentBrushSize);
-                if (m_PreviewLine is TransitionBrush transition && TransitionBrush.HasSteelCoping(transition.Descriptor))
-                    transition.NewStrokeSteelDiameterHalfInches = TransitionBrush.SteelDiameterHalfInches;
+                if (m_PreviewLine is TransitionBrush transition)
+                {
+                    if (TransitionBrush.HasSteelCoping(transition.Descriptor))
+                        transition.NewStrokeSteelDiameterHalfInches = TransitionBrush.SteelDiameterHalfInches;
+                    else if (TransitionBrush.IsStandalonePoolCoping(transition.Descriptor))
+                        transition.NewStrokePoolCopingDepthHalfInches = TransitionBrush.PoolCopingDepthHalfInches;
+                }
             }
             if (m_PreviewLight)
             {
@@ -1021,6 +1080,14 @@ namespace TiltBrush
                 {
                     SetSteelDiameterForCanvas(Coords.CanvasPose.scale);
                 }
+                else if (TransitionBrush.IsStandalonePoolCoping(rBrush))
+                {
+                    SetPoolCopingRadiusForCanvas(Coords.CanvasPose.scale);
+                }
+                else if (IsIcing(rBrush))
+                {
+                    SetExtendedBrushSize(Coords.CanvasPose.scale * m_LastIcingDiameter_CS);
+                }
                 else if (m_LastUsedBrushSize_CS != null)
                 {
                     SetBrushSizeInCurrentRange(Coords.CanvasPose.scale * m_LastUsedBrushSize_CS.Value);
@@ -1029,8 +1096,8 @@ namespace TiltBrush
                 {
                     BrushSize01 = 0.5f;
                 }
-                if (!TransitionBrush.IsTransition(rBrush) && !TransitionBrush.IsStandaloneSteelCoping(rBrush))
-                    m_LastUsedBrushSize_CS = (1 / App.ActiveCanvas.Pose.scale) * BrushSizeAbsolute;
+                if (!UsesConstructionDimensions(rBrush) && !IsIcing(rBrush))
+                    RememberBrushSize(rBrush);
 
                 DisablePreviewLine();
                 SetTintableIntensity(rBrush);
@@ -1196,9 +1263,9 @@ namespace TiltBrush
                 m_CurrentBrushSize = m_CurrentCreator.ProcessBrushSize(m_CurrentBrushSize);
             }
 
-            bool usesFixedDimensions = TransitionBrush.IsTransition(desc) || TransitionBrush.IsStandaloneSteelCoping(desc);
+            bool usesFixedDimensions = UsesConstructionDimensions(desc);
             if (!usesFixedDimensions)
-                m_LastUsedBrushSize_CS = (1 / Coords.CanvasPose.scale) * BrushSizeAbsolute;
+                RememberBrushSize(desc);
             m_LineLength_CS = 0.0f;
 
             float jitteredBrushSize = m_CurrentBrushSize;
@@ -1229,6 +1296,8 @@ namespace TiltBrush
                     transition.NewStrokeDeckDepthInches = TransitionBrush.DeckDepthInches;
                 if (!replayingStroke && TransitionBrush.HasSteelCoping(desc))
                     transition.NewStrokeSteelDiameterHalfInches = TransitionBrush.SteelDiameterHalfInches;
+                if (!replayingStroke && TransitionBrush.IsStandalonePoolCoping(desc))
+                    transition.NewStrokePoolCopingDepthHalfInches = TransitionBrush.PoolCopingDepthHalfInches;
             }
         }
 
@@ -1302,6 +1371,8 @@ namespace TiltBrush
                 strokeFlags |= TransitionBrush.FlagsForQuarterTurns(transition.QuarterTurns);
                 if (TransitionBrush.HasSteelCoping(transition.Descriptor))
                     strokeFlags = TransitionBrush.FlagsWithSteelDiameter(strokeFlags, transition.NewStrokeSteelDiameterHalfInches);
+                else if (transition.NewStrokePoolCopingDepthHalfInches is int poolDepth)
+                    strokeFlags = TransitionBrush.FlagsWithPoolCopingDimensions(strokeFlags, poolDepth);
                 if (transition.TrackControllerForNewStroke)
                     strokeFlags |= SketchMemoryScript.StrokeFlags.TransitionControllerHeading;
                 if (!bDiscard && transition.NewStrokeDeckDepthInches is float deckDepth)
