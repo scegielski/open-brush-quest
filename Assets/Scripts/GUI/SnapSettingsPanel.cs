@@ -194,7 +194,8 @@ namespace TiltBrush
                 m_CalibrationButton.SetButtonAvailable(available);
             m_CalibrationButton.SetButtonSelected(active);
             m_CalibrationLabel.text = active ? "Finish" : "Calibrate";
-            m_CalibrationHint.text = available ? "One grip to move\nTwo grips to rotate" : "";
+            m_CalibrationHint.text = active ? "Follow the arrow to the origin\nOne grip moves. Two rotate." :
+                available ? "One grip to move\nTwo grips to rotate" : "";
             m_CalibrationState = state;
         }
 

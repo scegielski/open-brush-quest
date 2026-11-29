@@ -1,17 +1,130 @@
 // Copyright 2026 The Open Brush Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Collections;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 
 namespace TiltBrush
 {
     public class TestRampBuilderPanels
     {
+        [Test]
+        public void SkaterGripReachTracksTheScaledRider()
+        {
+            float meter = App.METERS_TO_UNITS;
+            var fullHeight = Vector3.up * (1.45f * meter);
+            Assert.That(SkaterTool.IsNearRider(fullHeight, Vector3.zero, meter), Is.True);
+            Assert.That(SkaterTool.IsNearRider(fullHeight, Vector3.zero, 0.5f * meter), Is.False);
+            Assert.That(SkaterTool.IsNearRider(fullHeight * 0.5f, Vector3.zero, 0.5f * meter), Is.True);
+        }
+
+        [TestCase(0f, 0f, 25f, false, 0f, 0f)]
+        [TestCase(20f, 0f, 10f, true, 1f, 0f)]
+        [TestCase(0f, -10f, 10f, true, 0f, -1f)]
+        [TestCase(0f, 0f, -25f, true, -1f, 0f)]
+        public void CalibrationLocatorPointsTowardTheOrigin(float x, float y, float z, bool showsArrow,
+            float arrowX, float arrowY)
+        {
+            bool arrow = PointerManager.TryGetCalibrationArrowDirection(new Vector3(x, y, z), out var direction);
+            Assert.That(arrow, Is.EqualTo(showsArrow));
+            Assert.That(direction, Is.EqualTo(new Vector2(arrowX, arrowY)));
+        }
+
+        [UnityTest]
+        public IEnumerator SkaterPushMovesTheBoardWithMainPhysicsDisabled()
+        {
+            yield return new EnterPlayMode();
+            var previousMode = Physics.simulationMode;
+            Scene skateScene = SkaterTool.CreatePhysicsScene();
+            try
+            {
+                Physics.simulationMode = SimulationMode.Script;
+                var root = new GameObject("Skater test");
+                SceneManager.MoveGameObjectToScene(root, skateScene);
+                var tool = root.AddComponent<SkaterTool>();
+                var floor = new GameObject("Floor", typeof(BoxCollider));
+                floor.transform.SetParent(root.transform, false);
+                floor.transform.position = Vector3.down * 0.5f;
+                var ground = floor.GetComponent<BoxCollider>();
+                ground.size = new Vector3(100f, 1f, 100f);
+                var board = new GameObject("Board", typeof(SphereCollider), typeof(Rigidbody));
+                board.transform.SetParent(root.transform, false);
+                board.transform.position = Vector3.up * (0.09f * App.METERS_TO_UNITS);
+                board.GetComponent<SphereCollider>().radius = board.transform.position.y;
+                var body = board.GetComponent<Rigidbody>();
+                body.useGravity = false;
+
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(SkaterTool);
+                type.GetField("m_SkatePhysics", instance).SetValue(tool, skateScene.GetPhysicsScene());
+                type.GetField("m_Body", instance).SetValue(tool, body);
+                type.GetField("m_Heading", instance).SetValue(tool, Vector3.forward);
+                type.GetField("m_RequestedPush", instance).SetValue(tool, true);
+                type.GetField("m_InputFrame", instance).SetValue(tool, Time.frameCount);
+                var track = (System.Collections.Generic.List<Collider>)type.GetField("m_Track", instance).GetValue(tool);
+                track.Add(ground);
+                Physics.SyncTransforms();
+
+                type.GetMethod("FixedUpdate", instance).Invoke(tool, null);
+
+                Assert.That(skateScene.GetPhysicsScene(), Is.Not.EqualTo(Physics.defaultPhysicsScene));
+                Assert.That(body.linearVelocity.z, Is.GreaterThan(0f));
+                Assert.That(body.position.z, Is.GreaterThan(0f));
+                Assert.That(Physics.simulationMode, Is.EqualTo(SimulationMode.Script));
+
+                var railClass = type.GetNestedType("CopingRail", BindingFlags.NonPublic);
+                var railStart = Vector3.up * 4f;
+                var rail = System.Activator.CreateInstance(railClass, new object[] {
+                    new[] { railStart, railStart + Vector3.forward * 30f }
+                });
+                var rails = (IList)type.GetField("m_CopingRails", instance).GetValue(tool);
+                rails.Add(rail);
+                body.position = railStart + Vector3.up * 0.25f + Vector3.forward;
+                body.linearVelocity = Vector3.forward * 20f;
+                var step = type.GetMethod("FixedUpdate", instance);
+                step.Invoke(tool, null);
+                Assert.That(body.isKinematic, Is.True, "The board should lock onto nearby coping");
+                step.Invoke(tool, null);
+                Assert.That(body.position.z, Is.GreaterThan(1f));
+
+                type.GetField("m_Steering", instance).SetValue(tool, 1f);
+                step.Invoke(tool, null);
+                Assert.That(body.isKinematic, Is.False, "Steering away should release the board");
+                Assert.That(body.linearVelocity.z, Is.GreaterThan(0f));
+
+                type.GetField("m_SceneScale", instance).SetValue(tool, 0.5f);
+                var controller = new GameObject("Grip controller").transform;
+                controller.SetParent(root.transform, false);
+                controller.position = body.position + Vector3.up;
+                var carriedPosition = body.position + new Vector3(8f, -15f, 2f);
+                type.GetMethod("PickUp", instance).Invoke(tool, new object[] { UnityEngine.XR.XRNode.LeftHand, controller });
+                Assert.That(body.isKinematic, Is.True);
+                Assert.That(body.detectCollisions, Is.False);
+                controller.position += new Vector3(8f, -15f, 2f);
+                type.GetMethod("Carry", instance).Invoke(tool, new object[] { controller });
+                Assert.That(Vector3.Distance(body.position, carriedPosition), Is.LessThan(0.001f));
+                type.GetMethod("Drop", instance).Invoke(tool, null);
+                Assert.That(body.isKinematic, Is.False);
+                Assert.That(body.detectCollisions, Is.True);
+                Assert.That(body.position.x, Is.EqualTo(carriedPosition.x).Within(0.001f));
+                Assert.That(body.position.y, Is.EqualTo(0.05f * App.METERS_TO_UNITS).Within(0.001f));
+                Assert.That(body.linearVelocity, Is.EqualTo(Vector3.zero));
+            }
+            finally
+            {
+                Physics.simulationMode = previousMode;
+                SceneManager.UnloadSceneAsync(skateScene);
+            }
+            yield return new ExitPlayMode();
+        }
+
         [Test]
         public void SnapSettingsPanelHasIndependentShowGridButton()
         {
@@ -227,7 +340,7 @@ namespace TiltBrush
             var grid = new[]
             {
                 "Button_Draw", "Button_Selection", "Button_Eraser",
-                "SnapSettings", "Guides", "Lights", "Button_Sculpt",
+                "SnapSettings", "Guides", "Lights", "Button_Sculpt", "Button_Skater",
             };
             const float columnSpacing = 0.36f;
             const float rowSpacing = 0.44f;
@@ -253,6 +366,8 @@ namespace TiltBrush
         [TestCase("AdvancedToolsPanel", "Draw", "ControllerPadSplineCreate", -0.54f, 0.22f, nameof(RampToolsPanel.StartDrawing))]
         [TestCase("ToolsPanel", "Sculpt", "ToolSlabSculpt", 0.18f, -0.22f, nameof(RampToolsPanel.StartSculpting))]
         [TestCase("AdvancedToolsPanel", "Sculpt", "ToolSlabSculpt", 0.18f, -0.22f, nameof(RampToolsPanel.StartSculpting))]
+        [TestCase("ToolsPanel", "Skater", "ToolSkater", 0.54f, -0.22f, nameof(RampToolsPanel.StartSkating))]
+        [TestCase("AdvancedToolsPanel", "Skater", "ToolSkater", 0.54f, -0.22f, nameof(RampToolsPanel.StartSkating))]
         public void ToolsActionButtonStartsTool(string prefabName, string action, string image, float x, float y, string method)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>($"Assets/Prefabs/Panels/{prefabName}.prefab");

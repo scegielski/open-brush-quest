@@ -55,7 +55,8 @@ namespace TiltBrush
             VoxelTool = 6002,
             SnipTool = 11000,
             JoinTool = 11001,
-            SlabSculptTool = 11002
+            SlabSculptTool = 11002,
+            SkaterTool = 11003
         }
         public ToolType m_Type;
 

@@ -111,6 +111,12 @@ namespace TiltBrush
             sculptTool.m_Type = BaseTool.ToolType.SlabSculptTool;
             RegisterRuntimeTool(sculptTool);
 
+            var skaterObject = new GameObject("Skater");
+            skaterObject.transform.SetParent(transform, false);
+            var skaterTool = skaterObject.AddComponent<SkaterTool>();
+            skaterTool.m_Type = BaseTool.ToolType.SkaterTool;
+            RegisterRuntimeTool(skaterTool);
+
             m_ToolHideRequested = false;
         }
 
@@ -242,7 +248,7 @@ namespace TiltBrush
         internal static bool IsSplineFinishingTool(BaseTool tool) =>
             tool is BaseStrokeIntersectionTool ||
             tool.m_Type is BaseTool.ToolType.Selection or BaseTool.ToolType.SelectionTool or
-                BaseTool.ToolType.SlabSculptTool;
+                BaseTool.ToolType.SlabSculptTool or BaseTool.ToolType.SkaterTool;
 
         private bool TryActivateTool(int index)
         {

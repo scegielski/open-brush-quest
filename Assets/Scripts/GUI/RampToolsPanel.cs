@@ -10,6 +10,7 @@ namespace TiltBrush
     {
         [SerializeField] private ActionButton m_DrawButton;
         [SerializeField] private ActionButton m_SculptButton;
+        [SerializeField] private ActionButton m_SkaterButton;
 
         private BaseTool m_SelectedTool;
 
@@ -18,6 +19,7 @@ namespace TiltBrush
             base.InitPanel();
             m_DrawButton.KeepSelectedIconLight();
             m_SculptButton.KeepSelectedIconLight();
+            m_SkaterButton.KeepSelectedIconLight();
             UpdateToolSelection();
         }
 
@@ -35,6 +37,7 @@ namespace TiltBrush
 
             m_DrawButton.SetButtonSelected(tool is FreePaintTool);
             m_SculptButton.SetButtonSelected(tool is SlabSculptTool);
+            m_SkaterButton.SetButtonSelected(tool is SkaterTool);
             m_SelectedTool = tool;
         }
 
@@ -55,6 +58,18 @@ namespace TiltBrush
         public void StartDrawing()
         {
             ActivateDrawingTool();
+            UpdateToolSelection();
+        }
+
+        public void StartSkating()
+        {
+            var surface = SketchSurfacePanel.m_Instance;
+            if (surface == null || !InputManager.m_Instance.AllowVrControllers ||
+                !App.Instance.IsInStateThatAllowsPainting())
+                return;
+
+            surface.RequestHideActiveTool(true);
+            surface.EnableSpecificTool(BaseTool.ToolType.SkaterTool);
             UpdateToolSelection();
         }
 

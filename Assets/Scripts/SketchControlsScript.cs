@@ -1561,6 +1561,10 @@ namespace TiltBrush
 
         void UpdateStandardInput()
         {
+            // Face buttons control the rider in Skater mode, including on the wand hand.
+            if (m_SketchSurfacePanel.ActiveTool is SkaterTool)
+                return;
+
             UnityEngine.Profiling.Profiler.BeginSample("SketchControlScript.UpdateStandardInput");
             //debug keys
             if (App.UserConfig.Flags.AdvancedKeyboardShortcuts)

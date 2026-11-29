@@ -83,6 +83,20 @@ namespace TiltBrush
 
         internal static bool IsModular(BrushDescriptor brush) => brush?.m_DurableName == BrushName;
 
+        internal static Vector3[] GetGrindPath(StrokeData stroke)
+        {
+            var anchor = stroke.m_ControlPoints[0];
+            var canvasFromPiece = TrTransform.TRS(anchor.m_Pos, anchor.m_Orient, stroke.m_BrushScale);
+            var sweep = new Sweep(PieceFor(stroke), stroke.m_Flags);
+            int segments = Mathf.Max(2, Mathf.CeilToInt(sweep.Degrees / 5f));
+            var points = new Vector3[segments + 1];
+            // At the crown of the bullnose, just behind the front edge.
+            var crown = Vector3.left * (1.4f * kUnitsPerInch);
+            for (int i = 0; i <= segments; ++i)
+                points[i] = canvasFromPiece * (sweep.Station(i / (float)segments) * crown);
+            return points;
+        }
+
         internal static StrokeFlags FlagsFor(ModularCopingPiece piece, int lengthPercent = 100) =>
             (piece == ModularCopingPiece.Convex ? StrokeFlags.ModularCopingConvex : StrokeFlags.None) |
             (StrokeFlags)(Mathf.Clamp(lengthPercent, 1, 100) << kLengthShift);
