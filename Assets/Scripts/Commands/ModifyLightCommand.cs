@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -53,7 +53,7 @@ namespace TiltBrush
             switch (m_ModifiedLight)
             {
                 case LightMode.Ambient:
-                    RenderSettings.ambientLight = m_StartColor;
+                    LightsControlScript.SetAmbientLight(m_StartColor);
                     break;
                 case LightMode.Shadow:
                 case LightMode.NoShadow:
@@ -71,7 +71,7 @@ namespace TiltBrush
             switch (m_ModifiedLight)
             {
                 case LightMode.Ambient:
-                    RenderSettings.ambientLight = m_EndColor;
+                    LightsControlScript.SetAmbientLight(m_EndColor);
                     break;
                 case LightMode.Shadow:
                 case LightMode.NoShadow:

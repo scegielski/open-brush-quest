@@ -98,7 +98,7 @@ namespace TiltBrush
             RenderSettings.fogEndDistance = src.m_FogEndDistance;
             RenderSettings.fogMode = src.m_FogMode;
             // Ignore .m_ClearColor
-            RenderSettings.ambientSkyColor = src.m_AmbientColor;
+            LightsControlScript.SetAmbientLight(src.m_AmbientColor);
             // Ignore .m_SkyboxExposure
             // Ignore .m_SkyboxTint
             // Ignore .m_EnvironmentPrefab

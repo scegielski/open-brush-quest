@@ -119,6 +119,7 @@ namespace TiltBrush
         private (TrTransform[] Knots, bool Closed, bool AutoOrient)? m_SplineDraftBeforeEdit;
         private bool m_SplineClosed;
         private bool m_DraftSplineAutoOrient;
+        private bool m_DraftRampPassthrough;
         private Stroke m_EditableSpline;
         private StrokeData m_SplineHeadingEditData;
         private BrushDescriptor m_SplineEditBrush;
@@ -945,6 +946,8 @@ namespace TiltBrush
                     newTransition.TrackControllerForNewStroke = isTransition;
                 }
                 brush.gameObject.name = "Draft spline brush";
+                if (brush.TryGetComponent<Renderer>(out var renderer))
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 brush.RandomSeed = 0;
                 m_DraftSplinePreviewBrush = brush;
             }
@@ -1184,7 +1187,7 @@ namespace TiltBrush
             settings.Options = SplineSurfaceOptions;
             settings.Finish = TransitionBrush.ClampFinish(SplineFinish);
             settings.AutoOrient = SplineAutoOrientEnabled;
-            settings.PassthroughInSkater = m_EditableSpline != null &&
+            settings.PassthroughInSkater = m_EditableSpline == null ? m_DraftRampPassthrough :
                 (m_EditableSpline.m_Flags & SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater) != 0;
             if (!settings.IsSelection)
             {
@@ -1261,7 +1264,7 @@ namespace TiltBrush
             bool radiusChanged = settings.RadiusHalfInches != current.RadiusHalfInches &&
                 radiusHalfInches != current.RadiusHalfInches;
             bool autoOrientChanged = settings.AutoOrient != current.AutoOrient;
-            bool passthroughChanged = current.IsSelection && settings.PassthroughInSkater != current.PassthroughInSkater;
+            bool passthroughChanged = settings.PassthroughInSkater != current.PassthroughInSkater;
             if (!featuresChanged && !radiusChanged && !steelChanged && !finish.HasValue && !autoOrientChanged && !passthroughChanged)
                 return;
 
@@ -1275,6 +1278,8 @@ namespace TiltBrush
                 return;
             }
 
+            if (passthroughChanged)
+                m_DraftRampPassthrough = settings.PassthroughInSkater;
             if (autoOrientChanged)
             {
                 PauseSplineInput();
@@ -2050,6 +2055,8 @@ namespace TiltBrush
                 flags = TransitionBrush.FlagsForQuarterTurns(DraftSplineQuarterTurns) |
                     SketchMemoryScript.StrokeFlags.TransitionControllerHeading |
                     SketchMemoryScript.StrokeFlags.TransitionVariableDeck;
+                if (m_DraftRampPassthrough)
+                    flags |= SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater;
                 if (m_DraftSplineSurfaceOptions is TransitionBrush.SurfaceOptions options)
                     flags = TransitionBrush.FlagsWithSurfaceOptions(flags, options);
                 for (int i = 0; i < points.Length; i++)
@@ -2178,6 +2185,7 @@ namespace TiltBrush
             m_DraftSplineDescriptor = null;
             m_DraftSplineSurfaceOptions = null;
             m_DraftSplineAutoOrient = false;
+            m_DraftRampPassthrough = false;
             RestoreSavedSplineGeometry();
             m_EditableSpline = null;
             m_SplineEditBrush = null;

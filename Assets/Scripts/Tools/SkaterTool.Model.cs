@@ -61,8 +61,8 @@ namespace TiltBrush
             foreach (var renderer in board.GetComponentsInChildren<MeshRenderer>())
             {
                 renderer.sharedMaterial = m_BoardMaterial;
-                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                renderer.receiveShadows = false;
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                renderer.receiveShadows = true;
                 if (renderer.name.StartsWith("Wheel_", StringComparison.Ordinal))
                     m_BoardWheels.Add((renderer.transform, Quaternion.Inverse(m_Model.rotation) * renderer.transform.rotation));
             }

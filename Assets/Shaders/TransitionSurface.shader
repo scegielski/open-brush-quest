@@ -27,9 +27,10 @@ Shader "Brush/TransitionSurface"
             #pragma multi_compile_instancing
             #pragma multi_compile_fog
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile_fragment _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Shaders/MainLightShadows.hlsl"
             #include_with_pragmas "Packages/com.icosa.open-brush-unity-tools/Runtime/Shaders/0_Subgraphs/OpenBrushSelection.hlsl"
 
             TEXTURE2D(_MainTex);
@@ -109,7 +110,7 @@ Shader "Brush/TransitionSurface"
             void AccumulateLight(Light light, half3 normal, half3 view, half glossPower, half specularStrength,
                 inout half3 diffuse, inout half3 specular)
             {
-                half3 radiance = light.color * light.distanceAttenuation;
+                half3 radiance = light.color * (light.distanceAttenuation * light.shadowAttenuation);
                 half incidence = dot(normal, light.direction);
                 diffuse += radiance * saturate((incidence + 0.15h) / 1.15h);
                 half3 halfDirection = SafeNormalize(light.direction + view);
@@ -122,7 +123,7 @@ Shader "Brush/TransitionSurface"
             {
                 diffuse = 0.0h;
                 specular = 0.0h;
-                AccumulateLight(GetMainLight(), normal, view, glossPower, strength, diffuse, specular);
+                AccumulateLight(GetOpenBrushMainLight(positionWS), normal, view, glossPower, strength, diffuse, specular);
                 #if defined(_ADDITIONAL_LIGHTS)
                     uint lightCount = GetAdditionalLightsCount();
                     LIGHT_LOOP_BEGIN(lightCount)
@@ -203,7 +204,9 @@ Shader "Brush/TransitionSurface"
                     half3 reflection = SteelEnvironmentReflection(reflect(-view, normal), input.positionWS);
                     half3 unused, highlights;
                     SurfaceLighting(input.positionWS, normal, view, 96.0h, 0.95h, unused, highlights);
-                    half3 steel = half3(0.10h, 0.11h, 0.13h) + reflection * half3(0.92h, 0.95h, 1.0h) + highlights;
+                    half3 environmentLight = (half3(0.10h, 0.11h, 0.13h) + reflection * half3(0.92h, 0.95h, 1.0h)) *
+                        (2.0h * OpenBrushAmbientLight());
+                    half3 steel = environmentLight + highlights;
                     return FinishSurfaceColor(steel * tint, input.fog);
                 }
                 bool deck = input.surface.x > 0.5h;
@@ -281,12 +284,34 @@ Shader "Brush/TransitionSurface"
 
                 // Compress bright direct light smoothly to preserve contrast in the normal map.
                 half peak = Max3(diffuse.r, diffuse.g, diffuse.b);
-                half3 lighting = 0.33h + 0.10h * saturate(SampleSH(normal)) + diffuse * (0.85h / (0.75h + peak));
+                half3 lighting = 0.76h * OpenBrushAmbientLight() + diffuse * (0.85h / (0.75h + peak));
                 UNITY_BRANCH
                 if (!tileBand && !coping)
                     lighting *= CapturedConcreteLightGain(normal);
                 return FinishSurfaceColor(color * lighting + specular, input.fog);
             }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode" = "ShadowCaster" }
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex ShadowPassVertex
+            #pragma fragment ShadowPassFragment
+            #pragma multi_compile_instancing
+
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/ShadowCasterPass.hlsl"
+            CBUFFER_START(UnityPerMaterial)
+                float4 _MainTex_ST;
+                half _BumpScale;
+            CBUFFER_END
             ENDHLSL
         }
     }

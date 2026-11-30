@@ -14,6 +14,7 @@ namespace TiltBrush
         private const float kMeter = App.METERS_TO_UNITS;
 
         private readonly List<Collider> m_Track = new();
+        private Bounds? m_ShadowTrackBounds;
         private float m_SceneScale = 1f;
         private float RideMeter => kMeter * m_SceneScale;
         private float WheelRadius => 0.09f * RideMeter;
@@ -113,6 +114,8 @@ namespace TiltBrush
             m_SkatePhysics = default;
             m_Body = null;
             m_Track.Clear();
+            m_ShadowTrackBounds = null;
+            UrpPostProcessingController.Instance?.ResetSkaterShadowRange();
             m_PushTime = 0f;
             m_RequestedPush = false;
             m_FiftyFiftyRequest = 0f;
@@ -442,6 +445,7 @@ namespace TiltBrush
                         m_Track.Add(collider);
                     }
                     RememberTrackRenderer(source, stroke, TransitionBrush.IsTransition(brush));
+                    IncludeShadowTrackBounds(stroke.m_BatchSubset?.m_Bounds ?? filter.sharedMesh.bounds, filter.transform);
                     AddCopingRail(stroke, brush, canvas.transform, modular, collider);
                     if (TransitionBrush.IsTransition(brush))
                     {
@@ -451,6 +455,22 @@ namespace TiltBrush
                     }
                 }
             }
+        }
+
+        private void IncludeShadowTrackBounds(Bounds localBounds, Transform meshTransform)
+        {
+            Vector3 min = localBounds.min;
+            Vector3 max = localBounds.max;
+            var localToWorld = meshTransform.localToWorldMatrix;
+            Bounds worldBounds = m_ShadowTrackBounds ??
+                new Bounds(localToWorld.MultiplyPoint3x4(localBounds.center), Vector3.zero);
+            for (int i = 0; i < 8; ++i)
+            {
+                var corner = new Vector3((i & 1) == 0 ? min.x : max.x,
+                    (i & 2) == 0 ? min.y : max.y, (i & 4) == 0 ? min.z : max.z);
+                worldBounds.Encapsulate(localToWorld.MultiplyPoint3x4(corner));
+            }
+            m_ShadowTrackBounds = worldBounds;
         }
 
         private bool TryGround(Vector3 center, float reach, out RaycastHit ground)
@@ -630,6 +650,9 @@ namespace TiltBrush
             if (m_Model == null || m_Body == null)
                 return;
             Vector3 up = m_RideNormal;
+            if (m_ShadowTrackBounds.HasValue && ViewpointScript.m_Instance != null)
+                UrpPostProcessingController.Instance?.FitSkaterShadowRange(
+                    m_ShadowTrackBounds.Value, ViewpointScript.Head.position);
             Vector3 forward = m_VertDropSurface != null ? DropInForward(m_Heading, up) : RideForward(m_Heading, up);
             m_SlidePose = Mathf.MoveTowards(m_SlidePose, m_SlideSpeed > 0.08f ? 1f : 0f, 7f * Time.deltaTime);
             if (m_GrabHand.HasValue)

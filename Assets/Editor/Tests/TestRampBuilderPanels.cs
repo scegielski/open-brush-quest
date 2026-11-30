@@ -311,6 +311,34 @@ namespace TiltBrush
             Assert.That(passthrough, Is.EqualTo(new[] { 3, 4, 5, 9, 10, 11 }));
         }
 
+        [TestCase(0, false)]
+        [TestCase(1, true)]
+        public void TransitionSettingsShowsPassthroughBeforeDrawing(int coping, bool tile)
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/TransitionSettingsPanel.prefab");
+            var parent = new GameObject("Inactive panel test root");
+            parent.SetActive(false);
+            try
+            {
+                var panel = Object.Instantiate(prefab, parent.transform).GetComponent<TransitionSettingsPanel>();
+                var serialized = new SerializedObject(panel);
+                var button = (TextActionButton)serialized.FindProperty("m_PassthroughButton").objectReferenceValue;
+                var content = typeof(TransitionSettingsPanel).GetNestedType("Content", BindingFlags.NonPublic);
+                var applyLayout = typeof(TransitionSettingsPanel).GetMethod("ApplyLayout",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+
+                applyLayout.Invoke(panel, new[] { System.Enum.Parse(content, "Transition"), (TransitionBrush.CopingKind)coping, (object)tile });
+                Assert.That(button.gameObject.activeSelf, Is.True);
+                applyLayout.Invoke(panel, new[] { System.Enum.Parse(content, "Icing"), TransitionBrush.CopingKind.None, (object)false });
+                Assert.That(button.gameObject.activeSelf, Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+
         [Test]
         public void RampPassthroughHasASerializedEditButtonAndOcclusionShaders()
         {
@@ -1394,6 +1422,21 @@ namespace TiltBrush
             Assert.That(lighting, Is.Not.Null);
             Assert.That(backdrop, Is.Not.Null);
             Assert.That(backdrop.GetComponentInChildren<RoomCaptureControls>(true), Is.Null);
+
+            var lightingPanel = lighting.GetComponent<LightsPanel>();
+            var serializedLighting = new SerializedObject(lightingPanel);
+            CheckShadowControl("m_MainLightShadowsButton", nameof(LightsPanel.ToggleMainLightShadows));
+            CheckShadowControl("m_ShadowMapResolutionButton", nameof(LightsPanel.CycleShadowMapResolution));
+
+            void CheckShadowControl(string field, string action)
+            {
+                var button = (TextActionButton)serializedLighting.FindProperty(field).objectReferenceValue;
+                Assert.That(button, Is.Not.Null);
+                var buttonAction = new SerializedObject(button).FindProperty("m_Action.m_PersistentCalls.m_Calls")
+                    .GetArrayElementAtIndex(0);
+                Assert.That(buttonAction.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(lightingPanel));
+                Assert.That(buttonAction.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo(action));
+            }
 
             var capture = lighting.GetComponentsInChildren<RoomCaptureControls>(true).Single();
             Assert.That(capture.gameObject.activeSelf, Is.True);

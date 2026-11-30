@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,7 +20,14 @@ namespace TiltBrush
     public class LightsControlScript : MonoBehaviour
     {
         static public LightsControlScript m_Instance;
+        private static readonly int kSceneAmbientLight = Shader.PropertyToID("_OpenBrushSceneAmbientLight");
         public const int kLightCount = 2;
+
+        internal static void SetAmbientLight(Color color)
+        {
+            RenderSettings.ambientLight = color;
+            Shader.SetGlobalColor(kSceneAmbientLight, color);
+        }
         public const float kRotationChangeEpsilon = .0001f;
         // Allocated and filled in code; CustomEnvLight is not a serializable type and
         // this never appears in Main.unity.
@@ -150,7 +157,7 @@ namespace TiltBrush
                 m_EnvLights = new CustomEnvLight[3];
                 // Ambient light data is always at index 0.
                 m_EnvLights[0].color = value.Ambient;
-                RenderSettings.ambientLight = value.Ambient;
+                SetAmbientLight(value.Ambient);
 
                 // Shadow is EnvLights[1], No shadow is EnvLights[2]
                 for (int i = 0; i < (int)LightMode.NumLights; i++)
@@ -168,6 +175,7 @@ namespace TiltBrush
         void Awake()
         {
             m_Instance = this;
+            SetAmbientLight(RenderSettings.ambientLight);
             // Add 1 because we want to include the ambient light as well.
             int numLights = (int)LightMode.NumLights + 1;
             m_DiscoCurves = new DiscoCurve[numLights];

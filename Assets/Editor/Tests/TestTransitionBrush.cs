@@ -19,6 +19,20 @@ namespace TiltBrush
     {
         private const string kBrush = "Assets/Resources/Brushes/Basic/Transition/Transition.asset";
 
+        private static readonly int kSceneAmbientLight = Shader.PropertyToID("_OpenBrushSceneAmbientLight");
+        private Color m_PreviousAmbientShaderColor;
+
+        [SetUp]
+        public void SetConstructionAmbientLight()
+        {
+            m_PreviousAmbientShaderColor = Shader.GetGlobalColor(kSceneAmbientLight);
+            Shader.SetGlobalColor(kSceneAmbientLight, Color.gray);
+        }
+
+        [TearDown]
+        public void RestoreConstructionAmbientLight() =>
+            Shader.SetGlobalColor(kSceneAmbientLight, m_PreviousAmbientShaderColor);
+
         [TestCase(0.1f, 6f, 1.090872f)]
         [TestCase(3f, 6f, 5.196152f)]
         [TestCase(6f, 6f, 6f)]
@@ -554,6 +568,182 @@ namespace TiltBrush
                 Object.DestroyImmediate(material);
             }
         }
+
+        [TestCase(4f, 2f, 7f)]
+        [TestCase(4f, 40f, 20f)]
+        [TestCase(100f, 2f, 20f)]
+        public void SkaterShadowRangeFitsTrackWithPaddingAndCapsLargeBounds(float widthMeters, float viewHeightMeters,
+            float expectedRangeMeters)
+        {
+            float meter = App.METERS_TO_UNITS;
+            var bounds = new Bounds(Vector3.zero, new Vector3(widthMeters, 2f, 6f) * meter);
+            var viewPosition = Vector3.up * (viewHeightMeters * meter);
+            float distance = UrpPostProcessingController.CalculateSkaterShadowRange(bounds, viewPosition, 0.08f, 20f * meter);
+            Assert.That(distance / meter, Is.EqualTo(expectedRangeMeters));
+        }
+
+
+        [TestCase("Brush/TransitionSurface", "OpenBrush/Skater/PunkSurface", 2f)]
+        [TestCase("Brush/TransitionSurface", "OpenBrush/Skater/PunkSurface", 6f)]
+        [TestCase("Brush/TransitionSurface", "OpenBrush/Skater/PunkSurface", 12f)]
+        [TestCase("OpenBrush/Skater/PunkSurface", "Brush/TransitionSurface", 6f)]
+        [TestCase("OpenBrush/Skater/RampPassthrough", "OpenBrush/Skater/PunkSurface", 2f)]
+        [TestCase("OpenBrush/Skater/RampPassthrough", "OpenBrush/Skater/PunkSurface", 12f)]
+        public void MainLightCastsShadowOntoRampAndSkaterMaterials(string receiverShader, string casterShader,
+            float viewingDistanceMeters)
+        {
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                Assert.Ignore("Shadow map rendering requires a graphics device.");
+
+            var pipelineAsset = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(
+                "Assets/Settings/Open Brush URP Mobile Main Light Shadows.asset");
+            Assert.That(pipelineAsset.supportsMainLightShadows, Is.True);
+            Assert.That(pipelineAsset.supportsAdditionalLightShadows, Is.False);
+            Assert.That(pipelineAsset.shadowCascadeCount, Is.EqualTo(3));
+
+            var pipeline = Object.Instantiate(pipelineAsset);
+            var previousPipeline = QualitySettings.renderPipeline;
+            var previousSun = RenderSettings.sun;
+            var previousAmbientMode = RenderSettings.ambientMode;
+            var previousAmbient = RenderSettings.ambientLight;
+            bool previousFog = RenderSettings.fog;
+            var previousTarget = RenderTexture.active;
+            var otherLights = Object.FindObjectsByType<Light>(FindObjectsSortMode.None)
+                .Where(existing => existing.enabled).ToArray();
+            var receiver = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            var caster = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var cameraObject = new GameObject("Shadow test camera");
+            var lightObject = new GameObject("Shadow test main light");
+            var fillObject = new GameObject("Shadow test fill light");
+            bool concreteReceiver = receiverShader == "Brush/TransitionSurface";
+            var receiverMaterial = concreteReceiver
+                ? new Material(AssetDatabase.LoadAssetAtPath<BrushDescriptor>(kBrush).Material)
+                : new Material(Shader.Find(receiverShader));
+            var receiverFilter = receiver.GetComponent<MeshFilter>();
+            var receiverMesh = Object.Instantiate(receiverFilter.sharedMesh);
+            receiverFilter.sharedMesh = receiverMesh;
+            var casterMaterial = new Material(Shader.Find(casterShader));
+            var target = RenderTexture.GetTemporary(128, 128, 24, RenderTextureFormat.ARGB32);
+            var image = new Texture2D(128, 128, TextureFormat.RGBA32, false);
+            try
+            {
+                QualitySettings.renderPipeline = pipeline;
+                foreach (var existing in otherLights)
+                    existing.enabled = false;
+                RenderSettings.fog = false;
+                RenderSettings.ambientMode = AmbientMode.Flat;
+                LightsControlScript.SetAmbientLight(Color.black);
+                if (concreteReceiver)
+                {
+                    receiverMesh.colors32 = Enumerable.Repeat(new Color32(85, 85, 85, 255), receiverMesh.vertexCount)
+                        .ToArray();
+                    receiverMesh.SetUVs(1, Enumerable.Repeat(Vector3.right, receiverMesh.vertexCount).ToList());
+                    receiverMaterial.SetFloat("_BumpScale", 0f);
+                }
+                const int layer = 30;
+                receiver.layer = caster.layer = lightObject.layer = layer;
+                receiver.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+                receiver.transform.localScale = Vector3.one * (3f * App.METERS_TO_UNITS);
+                var receiverRenderer = receiver.GetComponent<MeshRenderer>();
+                receiverRenderer.sharedMaterial = receiverMaterial;
+                receiverRenderer.shadowCastingMode = ShadowCastingMode.Off;
+                caster.transform.position = Vector3.up * (0.85f * App.METERS_TO_UNITS);
+                caster.transform.localScale = Vector3.one * (0.30f * App.METERS_TO_UNITS);
+                caster.GetComponent<MeshRenderer>().sharedMaterial = casterMaterial;
+
+                var camera = cameraObject.AddComponent<Camera>();
+                camera.enabled = false;
+                camera.allowHDR = false;
+                camera.orthographic = true;
+                camera.orthographicSize = 1.5f * App.METERS_TO_UNITS;
+                camera.aspect = 1f;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                camera.backgroundColor = Color.clear;
+                camera.cullingMask = 1 << layer;
+                camera.transform.SetPositionAndRotation(Vector3.up * (viewingDistanceMeters * App.METERS_TO_UNITS),
+                    Quaternion.Euler(90f, 0f, 0f));
+
+                var light = lightObject.AddComponent<Light>();
+                light.type = LightType.Directional;
+                light.cullingMask = 1 << layer;
+                light.transform.rotation = Quaternion.LookRotation(new Vector3(0.65f, -1f, 0f), Vector3.forward);
+                RenderSettings.sun = light;
+
+                var request = new UniversalRenderPipeline.SingleCameraRequest { destination = target };
+                var (unshadowed, lit) = RenderSamples();
+                light.shadows = LightShadows.Hard;
+                var (shadowed, stillLit) = RenderSamples();
+                LightsControlScript.SetAmbientLight(Color.gray);
+                var (ambientShadow, _) = RenderSamples();
+                LightsControlScript.SetAmbientLight(Color.black);
+
+                var fill = fillObject.AddComponent<Light>();
+                fill.type = LightType.Directional;
+                fill.cullingMask = 1 << layer;
+                fill.intensity = 0.5f;
+                fill.transform.rotation = light.transform.rotation;
+                fillObject.layer = layer;
+                var (filledShadow, _) = RenderSamples();
+                fill.enabled = false;
+                pipeline.mainLightShadowmapResolution = 512;
+                var (lowResolutionShadow, _) = RenderSamples();
+                pipeline.shadowDistance = 0f;
+                var (disabledShadow, _) = RenderSamples();
+
+                if (receiverShader.EndsWith("RampPassthrough"))
+                {
+                    Assert.That(unshadowed.a, Is.LessThan(0.02f));
+                    Assert.That(shadowed.a, Is.GreaterThan(0.95f), $"Shadow {shadowed}, ambient {ambientShadow}, fill {filledShadow}");
+                    Assert.That(ambientShadow.a, Is.LessThan(shadowed.a - 0.1f));
+                    Assert.That(filledShadow.a, Is.LessThan(shadowed.a - 0.1f));
+                    Assert.That(stillLit.a, Is.LessThan(0.02f));
+                    Assert.That(lowResolutionShadow.a, Is.GreaterThan(0.95f));
+                    Assert.That(disabledShadow.a, Is.LessThan(0.02f));
+                }
+                else
+                {
+                    Assert.That(unshadowed.r - shadowed.r, Is.GreaterThan(0.05f),
+                        $"Before {unshadowed}, after {shadowed}, lit {lit}, lit after {stillLit}");
+                    Assert.That(stillLit.r, Is.EqualTo(lit.r).Within(0.02f));
+                    Assert.That(shadowed.r, Is.LessThan(0.02f), $"Shadow {shadowed}, ambient {ambientShadow}, fill {filledShadow}");
+                    Assert.That(lowResolutionShadow.r, Is.LessThan(0.02f));
+                    Assert.That(disabledShadow.r, Is.EqualTo(unshadowed.r).Within(0.02f));
+                    Assert.That(ambientShadow.r, Is.GreaterThan(shadowed.r + 0.05f));
+                    Assert.That(filledShadow.r, Is.GreaterThan(shadowed.r + 0.04f));
+                }
+
+                (Color ShadowLocation, Color LitLocation) RenderSamples()
+                {
+                    RenderPipeline.SubmitRenderRequest(camera, request);
+                    RenderTexture.active = target;
+                    image.ReadPixels(new Rect(0, 0, 128, 128), 0, 0);
+                    return (image.GetPixel(88, 64), image.GetPixel(40, 64));
+                }
+            }
+            finally
+            {
+                foreach (var existing in otherLights)
+                    existing.enabled = true;
+                RenderSettings.sun = previousSun;
+                RenderSettings.fog = previousFog;
+                RenderSettings.ambientMode = previousAmbientMode;
+                LightsControlScript.SetAmbientLight(previousAmbient);
+                QualitySettings.renderPipeline = previousPipeline;
+                Object.DestroyImmediate(pipeline);
+                RenderTexture.active = previousTarget;
+                RenderTexture.ReleaseTemporary(target);
+                Object.DestroyImmediate(image);
+                Object.DestroyImmediate(lightObject);
+                Object.DestroyImmediate(fillObject);
+                Object.DestroyImmediate(cameraObject);
+                Object.DestroyImmediate(caster);
+                Object.DestroyImmediate(receiver);
+                Object.DestroyImmediate(casterMaterial);
+                Object.DestroyImmediate(receiverMaterial);
+                Object.DestroyImmediate(receiverMesh);
+            }
+        }
+
 
         [Test]
         public void ConcreteMaterialRendersTintedDetailAndRepeatsAtTileBoundaries()

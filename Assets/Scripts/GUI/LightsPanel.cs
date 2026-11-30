@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System;
+using TMPro;
 using UnityEngine;
 using UnityEngine.Localization;
 
@@ -31,6 +32,8 @@ namespace TiltBrush
     public class LightsPanel : BasePanel
     {
         [SerializeField] private LightButton[] m_LightButtons;
+        [SerializeField] private TextActionButton m_MainLightShadowsButton;
+        [SerializeField] private TextActionButton m_ShadowMapResolutionButton;
         [SerializeField] private LocalizedString m_AmbientLightName;
         [SerializeField] private LocalizedString m_ShadowLightName;
         [SerializeField] private LocalizedString m_NoShadowLightName;
@@ -56,6 +59,41 @@ namespace TiltBrush
         private LightGizmo m_LightGizmo_Shadow;
         private LightGizmo m_LightGizmo_NoShadow;
         private LightGizmo m_GizmoPointedAt;
+        private (bool Available, bool Enabled, int Resolution)? m_ShadowControlsState;
+
+        public void ToggleMainLightShadows()
+        {
+            UrpPostProcessingController.Instance?.ToggleMainLightShadows();
+            RefreshShadowControls();
+        }
+
+        public void CycleShadowMapResolution()
+        {
+            UrpPostProcessingController.Instance?.CycleMainLightShadowResolution();
+            RefreshShadowControls();
+        }
+
+        private void RefreshShadowControls()
+        {
+            if (m_MainLightShadowsButton == null || m_ShadowMapResolutionButton == null)
+                return;
+
+            var controller = UrpPostProcessingController.Instance;
+            var state = (Available: controller?.MainLightShadowsAvailable == true,
+                Enabled: controller?.MainLightShadowsEnabled == true,
+                Resolution: controller?.MainLightShadowResolution ?? 0);
+            if (state == m_ShadowControlsState)
+                return;
+            m_ShadowControlsState = state;
+
+            m_MainLightShadowsButton.SetButtonAvailable(state.Available);
+            m_MainLightShadowsButton.SetButtonSelected(state.Enabled);
+            m_MainLightShadowsButton.GetComponentInChildren<TextMeshPro>().text =
+                state.Enabled ? "Shadows On" : "Shadows Off";
+            m_ShadowMapResolutionButton.SetButtonAvailable(state.Available);
+            m_ShadowMapResolutionButton.GetComponentInChildren<TextMeshPro>().text =
+                state.Available ? $"Map {state.Resolution}" : "Map —";
+        }
 
         public Vector3 PreviewCenter
         {
@@ -280,6 +318,7 @@ namespace TiltBrush
         void Update()
         {
             UpdateState();
+            RefreshShadowControls();
             CalculateBounds();
 
             if (m_Fixed || SketchControlsScript.m_Instance.IsUserGrabbingWorld())

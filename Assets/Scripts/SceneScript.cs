@@ -355,7 +355,10 @@ namespace TiltBrush
                 m_Lights[i] = newLight;
             }
 
-            m_Lights[(int)LightMode.Shadow].shadows = LightShadows.Hard;
+            var mainLight = m_Lights[(int)LightMode.Shadow];
+            mainLight.type = LightType.Directional;
+            mainLight.shadows = LightShadows.Hard;
+            RenderSettings.sun = mainLight;
             m_Lights[(int)LightMode.Shadow].renderMode = LightRenderMode.ForcePixel;
             m_Lights[(int)LightMode.NoShadow].shadows = LightShadows.None;
             m_Lights[(int)LightMode.NoShadow].renderMode = LightRenderMode.ForceVertex;

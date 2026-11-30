@@ -33,6 +33,9 @@ namespace TiltBrush
     {
         private const string kLogPrefix = "[OB_URP_POST]";
         private const string kRuntimeVolumeName = "OpenBrush URP Runtime Global Volume";
+        private const string kMainLightShadowsEnabled = "OpenBrush.MainLightShadowsEnabled";
+        private const string kMainLightShadowResolution = "OpenBrush.MainLightShadowResolution";
+        private static readonly int[] kMainLightShadowResolutions = { 512, 1024, 2048, 4096 };
         private const float kDisabledBloomIntensity = 0f;
         private const float kFastBloomIntensity = 0.1f;
         private const float kFullBloomIntensity = 0.14f;
@@ -65,6 +68,9 @@ namespace TiltBrush
         private int m_PreviousPipelineMsaa;
         private int m_PreviousUnityMsaa;
         private float m_PreviousRenderScale;
+        private float m_AuthoredShadowDistance;
+        private int m_AuthoredShadowResolution;
+        private float? m_SkaterShadowRange;
         private AppQualitySettingLevels.BloomMode m_CurrentBloomMode =
             AppQualitySettingLevels.BloomMode.None;
         private float m_BloomAmount = 1f;
@@ -366,6 +372,83 @@ namespace TiltBrush
 
         public int? SessionMsaaLevel { get; private set; }
 
+        internal bool MainLightShadowsAvailable =>
+            m_MsaaPipelineAsset != null && m_MsaaPipelineAsset.supportsMainLightShadows && m_AuthoredShadowDistance > 0f;
+
+        internal bool MainLightShadowsEnabled => MainLightShadowsAvailable && m_MsaaPipelineAsset.shadowDistance > 0f;
+        internal int MainLightShadowResolution => m_MsaaPipelineAsset != null
+            ? m_MsaaPipelineAsset.mainLightShadowmapResolution : 0;
+
+        internal void FitSkaterShadowRange(Bounds trackBounds, Vector3 viewPosition)
+        {
+            if (!MainLightShadowsAvailable)
+                return;
+
+            float range = CalculateSkaterShadowRange(trackBounds, viewPosition,
+                m_MsaaPipelineAsset.cascadeBorder, m_AuthoredShadowDistance);
+            if (m_SkaterShadowRange.HasValue &&
+                range <= m_SkaterShadowRange.Value &&
+                m_SkaterShadowRange.Value - range < 2f * App.METERS_TO_UNITS)
+                return;
+
+            m_SkaterShadowRange = range;
+            ApplyMainLightShadowSettings();
+        }
+
+        internal void ResetSkaterShadowRange()
+        {
+            if (!m_SkaterShadowRange.HasValue)
+                return;
+
+            m_SkaterShadowRange = null;
+            ApplyMainLightShadowSettings();
+        }
+
+        internal static float CalculateSkaterShadowRange(Bounds bounds, Vector3 viewPosition,
+            float fadeBorder, float maxRange)
+        {
+            Vector3 offset = viewPosition - bounds.center;
+            Vector3 farthestCorner = bounds.extents +
+                new Vector3(Mathf.Abs(offset.x), Mathf.Abs(offset.y), Mathf.Abs(offset.z));
+            float meter = App.METERS_TO_UNITS;
+            // Keep the track inside the fully shadowed region, with room to move before refitting.
+            float coveredDistance = (farthestCorner.magnitude + meter) / Mathf.Max(0.1f, 1f - fadeBorder);
+            float roundedRange = Mathf.Ceil(coveredDistance / meter) * meter;
+            return Mathf.Min(maxRange, Mathf.Max(3f * meter, roundedRange));
+        }
+
+        internal void ToggleMainLightShadows()
+        {
+            if (!MainLightShadowsAvailable)
+                return;
+
+            PlayerPrefs.SetInt(kMainLightShadowsEnabled, MainLightShadowsEnabled ? 0 : 1);
+            ApplyMainLightShadowSettings();
+        }
+
+        internal void CycleMainLightShadowResolution()
+        {
+            if (!MainLightShadowsAvailable)
+                return;
+
+            int index = Array.IndexOf(kMainLightShadowResolutions, MainLightShadowResolution);
+            int next = kMainLightShadowResolutions[(index + 1) % kMainLightShadowResolutions.Length];
+            PlayerPrefs.SetInt(kMainLightShadowResolution, next);
+            ApplyMainLightShadowSettings();
+        }
+
+        private void ApplyMainLightShadowSettings()
+        {
+            if (!MainLightShadowsAvailable)
+                return;
+
+            int resolution = PlayerPrefs.GetInt(kMainLightShadowResolution, m_AuthoredShadowResolution);
+            m_MsaaPipelineAsset.mainLightShadowmapResolution = Array.IndexOf(kMainLightShadowResolutions, resolution) >= 0
+                ? resolution : m_AuthoredShadowResolution;
+            m_MsaaPipelineAsset.shadowDistance = PlayerPrefs.GetInt(kMainLightShadowsEnabled, 1) != 0
+                ? Mathf.Min(m_SkaterShadowRange ?? m_AuthoredShadowDistance, m_AuthoredShadowDistance) : 0f;
+        }
+
         public void PrepareSession(QualityControls quality)
         {
             if (SessionMsaaLevel.HasValue) return;
@@ -428,9 +511,12 @@ namespace TiltBrush
                     }
                     m_PreviousQualityPipeline = QualitySettings.renderPipeline;
                     m_PreviousRenderScale = pipelineAsset.renderScale;
+                    m_AuthoredShadowDistance = pipelineAsset.shadowDistance;
+                    m_AuthoredShadowResolution = pipelineAsset.mainLightShadowmapResolution;
                     m_MsaaPipelineAsset = Instantiate(pipelineAsset);
                     m_MsaaPipelineAsset.name = $"{pipelineAsset.name} (Runtime)";
                     m_MsaaPipelineAsset.hideFlags = HideFlags.DontSave;
+                    ApplyMainLightShadowSettings();
                     QualitySettings.renderPipeline = m_MsaaPipelineAsset;
                 }
             }

@@ -188,6 +188,8 @@ namespace TiltBrush
                 for (int i = 0; i < materials.Length; ++i)
                     materials[i] = GetAvatarMaterial(materials[i], shader);
                 renderer.sharedMaterials = materials;
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                renderer.receiveShadows = true;
                 var bounds = renderer.localBounds;
                 bounds.Expand(bounds.size.magnitude * 0.24f);
                 renderer.localBounds = bounds;
