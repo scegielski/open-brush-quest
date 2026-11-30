@@ -145,36 +145,66 @@ namespace TiltBrush
         }
 
         [Test]
+        public void GripSlideSweepRecognizesBothDirectionsAndRejectsNeutralOrOppositeFlicks()
+        {
+            Assert.That(SkaterTool.SlideStickSweep(Vector2.up, Vector2.right, 0f), Is.EqualTo(90f));
+            Assert.That(SkaterTool.SlideStickSweep(Vector2.up, Vector2.left, 0f), Is.EqualTo(-90f));
+            Assert.That(SkaterTool.SlideStickSweep(Vector2.up, Vector2.down, 50f), Is.Zero);
+            Assert.That(SkaterTool.SlideStickSweep(Vector2.up, Vector2.zero, 50f), Is.Zero);
+            Assert.That(SkaterTool.SlideStickSweep(Vector2.up, Vector2.up, 0f), Is.Zero);
+        }
+
+
+        [Test]
         public void SkaterPushLiftsThenPlantsTheCorrectFoot()
         {
             var forward = Vector3.forward;
-            Assert.That(SkaterTool.PushTravelDirection(forward, Vector3.zero), Is.EqualTo(forward));
-            Assert.That(SkaterTool.PushTravelDirection(forward, Vector3.back * 2f), Is.EqualTo(Vector3.back));
+            Assert.That(SkaterTool.PushHeadingAtRest(forward, Vector3.zero, true), Is.EqualTo(forward));
+            Assert.That(SkaterTool.PushHeadingAtRest(forward, Vector3.left, false), Is.EqualTo(Vector3.left));
+            Assert.That(SkaterTool.PushHeadingAtRest(forward, Vector3.left, true), Is.EqualTo(Vector3.right));
             Assert.That(SkaterTool.RidingFakie(Vector3.back * 4f, forward, 10f, false), Is.True);
             Assert.That(SkaterTool.RidingFakie(forward * 4f, forward, 10f, true), Is.False);
             Assert.That(SkaterTool.RidingFakie(Vector3.zero, forward, 10f, true), Is.True);
-            Assert.That(SkaterTool.PushFootPosition(0.22f, false).y, Is.GreaterThan(SkaterTool.PushFootPosition(0f, false).y));
-            Assert.That(SkaterTool.PushFootPosition(0.55f, false).y, Is.LessThan(0f));
-            Assert.That(SkaterTool.PushFootPosition(0.55f, true).x, Is.LessThan(0f));
-            Assert.That(SkaterTool.PushFootPosition(0.55f, false).x, Is.GreaterThan(0f));
+
+            foreach (bool switchPush in new[] { false, true })
+            {
+                Vector3 travel = switchPush ? Vector3.back : Vector3.forward;
+                Vector3 riderRight = Vector3.Cross(Vector3.up, travel);
+                Vector3 pushSide = switchPush ? -riderRight : riderRight;
+                var start = SkaterTool.PushFootPosition(0f, switchPush);
+                var plant = SkaterTool.PushFootPosition(0.40f, switchPush);
+                var toeOff = SkaterTool.PushFootPosition(0.68f, switchPush);
+                Assert.That(SkaterTool.PushFootPosition(0.22f, switchPush).y, Is.GreaterThan(start.y));
+                Assert.That(Vector3.Dot(plant, travel), Is.GreaterThan(0.20f));
+                Assert.That(Vector3.Dot(plant, pushSide), Is.GreaterThan(0.15f));
+                Assert.That(plant.y, Is.LessThan(0f));
+                float previousReach = Vector3.Dot(start, travel);
+                for (int frame = 1; frame <= 16; frame++)
+                {
+                    Vector3 shoe = SkaterTool.PushFootPosition(0.40f * frame / 16f, switchPush);
+                    float reach = Vector3.Dot(shoe, travel);
+                    Assert.That(reach, Is.GreaterThan(previousReach));
+                    Assert.That(Vector3.Dot(shoe, pushSide), Is.GreaterThan(0f));
+                    previousReach = reach;
+                }
+                var crossedContact = -pushSide * 0.2f + travel * 0.2f;
+                var safeContact = SkaterTool.PushFootPosition(0.5f, switchPush, crossedContact);
+                Assert.That(Vector3.Dot(safeContact, pushSide), Is.AtLeast(0.14f));
+                Assert.That(Vector3.Dot(toeOff, travel), Is.LessThan(-0.20f));
+                Assert.That(SkaterTool.PushFootPosition(0.84f, switchPush).y, Is.GreaterThan(start.y));
+                Assert.That(SkaterTool.PushFootPosition(1f, switchPush), Is.EqualTo(start));
+            }
+
+
             Assert.That(SkaterTool.PushFootAlignment(0f), Is.Zero);
             Assert.That(SkaterTool.PushFootAlignment(0.55f), Is.EqualTo(1f));
             Assert.That(SkaterTool.PushFootAlignment(1f), Is.Zero);
-            Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(0.43f, false), Vector3.forward), Is.GreaterThan(0.35f));
-            Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(0.43f, true), Vector3.back), Is.GreaterThan(0.35f));
-            Assert.That(SkaterTool.PushFootPosition(0.55f, false, Vector3.back).z, Is.LessThan(-0.25f));
-            Assert.That(SkaterTool.PushFootPosition(0.55f, true, Vector3.forward).z, Is.GreaterThan(0.25f));
-            Vector3 actualTravel = new Vector3(0.6f, 0f, -0.8f);
-            Vector3 translatedHips = new Vector3(0.17f, 0.55f, -0.3f);
-            Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(0.43f, true, actualTravel, translatedHips) -
-                translatedHips, actualTravel), Is.GreaterThan(0.35f));
-            for (int i = 0; i <= 16; ++i)
-            {
-                float phase = Mathf.Lerp(0.43f, 0.68f, i / 16f);
-                Assert.That(SkaterTool.PushFootPosition(phase, false).z, Is.GreaterThan(0.20f));
-                Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(phase, true, actualTravel), actualTravel), Is.GreaterThan(0.20f));
-            }
+            float slowContact = SkaterTool.PushContactSeconds(0f);
+            Assert.That(SkaterTool.PushContactSeconds(8f), Is.LessThan(slowContact * 0.3f));
+            Assert.That(SkaterTool.PushPhase(0.18f, slowContact), Is.EqualTo(0.40f).Within(0.001f));
+            Assert.That(SkaterTool.PushPhase(0.18f + slowContact, slowContact), Is.EqualTo(0.68f).Within(0.001f));
         }
+
 
         [Test]
         public void SkaterSlashLeansInAndBoardslideClearsTheDeckSideWheel()
@@ -196,6 +226,8 @@ namespace TiltBrush
         [Test]
         public void BoardBanksIntoTurnsAndItsWheelsSpinInBothDirections()
         {
+            Assert.That(SkaterTool.BoardLocalLean(1f, false), Is.EqualTo(1f));
+            Assert.That(SkaterTool.BoardLocalLean(1f, true), Is.EqualTo(-1f));
             Assert.That(SkaterTool.RollingBoardBank(1f, 4f, false), Is.LessThan(-12f));
             Assert.That(SkaterTool.RollingBoardBank(1f, 4f, true), Is.GreaterThan(12f));
             Assert.That(SkaterTool.RollingBoardBank(1f, 0f, false), Is.Zero);
@@ -597,8 +629,28 @@ namespace TiltBrush
                 Physics.SyncTransforms();
 
                 var step = type.GetMethod("FixedUpdate", instance);
+                var plantedShoe = type.GetField("m_PushGroundShoe", instance);
+                Vector3 firstPlant = Vector3.zero;
+                Vector3 boardAtPlant = Vector3.zero;
                 for (int frame = 0; frame < 30; ++frame)
+                {
                     step.Invoke(tool, null);
+                    Vector3 plant = (Vector3)plantedShoe.GetValue(tool);
+                    if (plant == Vector3.zero)
+                        continue;
+                    if (firstPlant == Vector3.zero)
+                    {
+                        firstPlant = plant;
+                        boardAtPlant = body.position;
+                        Assert.That(plant.z - boardAtPlant.z, Is.GreaterThan(0.17f * App.METERS_TO_UNITS));
+                        Assert.That(plant.y, Is.EqualTo(0.028f * App.METERS_TO_UNITS).Within(0.01f));
+                    }
+                    Assert.That(plant, Is.EqualTo(firstPlant));
+                }
+
+                Assert.That(firstPlant, Is.Not.EqualTo(Vector3.zero));
+                Assert.That(body.position.z - boardAtPlant.z, Is.GreaterThan(0.15f * App.METERS_TO_UNITS));
+
 
                 Assert.That(skateScene.GetPhysicsScene(), Is.Not.EqualTo(Physics.defaultPhysicsScene));
                 Assert.That(body.linearVelocity.z, Is.GreaterThan(0f));
@@ -607,11 +659,57 @@ namespace TiltBrush
 
                 body.linearVelocity = Vector3.back * 20f;
                 type.GetField("m_RequestedPush", instance).SetValue(tool, true);
+                Vector3 switchPlant = firstPlant;
+                for (int frame = 0; frame < 30; ++frame)
+                {
+                    step.Invoke(tool, null);
+                    var plant = (Vector3)plantedShoe.GetValue(tool);
+                    if (plant != switchPlant)
+                    {
+                        Assert.That(board.transform.position.z - plant.z, Is.GreaterThan(0.20f * App.METERS_TO_UNITS));
+                        Assert.That(plant.x - board.transform.position.x, Is.GreaterThan(0.15f * App.METERS_TO_UNITS));
+                        switchPlant = plant;
+                    }
+                }
+                Assert.That(switchPlant, Is.Not.EqualTo(firstPlant));
+                Assert.That(body.linearVelocity.z, Is.LessThan(-20f));
+                Assert.That((bool)type.GetField("m_RidingFakie", instance).GetValue(tool), Is.True);
+                Assert.That((bool)type.GetField("m_PushSwitch", instance).GetValue(tool), Is.True);
+
+
+                body.linearVelocity = Vector3.zero;
+                type.GetField("m_DesiredTravel", instance).SetValue(tool, Vector3.left);
+                type.GetField("m_SteeringStrength", instance).SetValue(tool, 1f);
+                type.GetField("m_RequestedPush", instance).SetValue(tool, true);
                 for (int frame = 0; frame < 30; ++frame)
                     step.Invoke(tool, null);
-                Assert.That(body.linearVelocity.z, Is.LessThan(-20f));
-                Assert.That((bool)type.GetField("m_PushFakie", instance).GetValue(tool), Is.True);
+                Assert.That(body.linearVelocity.x, Is.LessThan(-0.8f * App.METERS_TO_UNITS));
+                Assert.That((bool)type.GetField("m_RidingFakie", instance).GetValue(tool), Is.True);
+                Assert.That(body.linearVelocity.z, Is.EqualTo(0f).Within(0.01f * App.METERS_TO_UNITS));
+                type.GetField("m_DesiredTravel", instance).SetValue(tool, Vector3.zero);
+                type.GetField("m_SteeringStrength", instance).SetValue(tool, 0f);
+                type.GetField("m_Heading", instance).SetValue(tool, Vector3.forward);
 
+                body.linearVelocity = Vector3.forward * 20f;
+                type.GetField("m_SlideHeld", instance).SetValue(tool, true);
+                type.GetField("m_SlideStick", instance).SetValue(tool, Vector2.up);
+                step.Invoke(tool, null);
+                Assert.That((bool)type.GetField("m_SlideTurning", instance).GetValue(tool), Is.False);
+
+                type.GetField("m_SlideStick", instance).SetValue(tool, Vector2.right);
+                step.Invoke(tool, null);
+                Assert.That((bool)type.GetField("m_SlideTurning", instance).GetValue(tool), Is.True);
+                Assert.That((float)type.GetField("m_SlideTurnTo", instance).GetValue(tool), Is.EqualTo(180f));
+                type.GetField("m_SlideHeld", instance).SetValue(tool, false);
+                for (int frame = 0; frame < 24; ++frame)
+                    step.Invoke(tool, null);
+                Assert.That((bool)type.GetField("m_SlideTurning", instance).GetValue(tool), Is.False);
+                Assert.That((bool)type.GetField("m_RidingFakie", instance).GetValue(tool), Is.True);
+                Assert.That(((Vector3)type.GetField("m_Heading", instance).GetValue(tool)).z, Is.LessThan(-0.95f));
+                Assert.That(body.linearVelocity.z, Is.GreaterThan(10f));
+
+                type.GetField("m_Heading", instance).SetValue(tool, Vector3.forward);
+                type.GetField("m_SlideStick", instance).SetValue(tool, Vector2.zero);
                 body.linearVelocity = Vector3.forward * 20f;
                 type.GetField("m_SlideHeld", instance).SetValue(tool, true);
                 step.Invoke(tool, null);
@@ -861,18 +959,37 @@ namespace TiltBrush
                 var bones = avatar.GetComponentsInChildren<Transform>();
                 var rightFoot = bones.First(bone => bone.name.EndsWith("RightFoot"));
                 var leftFoot = bones.First(bone => bone.name.EndsWith("LeftFoot"));
-                type.GetField("m_PushFakie", instance).SetValue(tool, false);
-                type.GetField("m_PushTravelHeading", instance).SetValue(tool, model.forward);
-                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.49f });
-                Assert.That(model.InverseTransformPoint(rightFoot.position).z, Is.GreaterThan(0.24f));
-                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.67f });
-                Assert.That(model.InverseTransformPoint(rightFoot.position).z, Is.GreaterThan(0.13f));
-                type.GetField("m_PushFakie", instance).SetValue(tool, true);
-                type.GetField("m_PushTravelHeading", instance).SetValue(tool, -model.forward);
-                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.49f });
-                Assert.That(model.InverseTransformPoint(leftFoot.position).z, Is.LessThan(-0.24f));
-                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.67f });
-                Assert.That(model.InverseTransformPoint(leftFoot.position).z, Is.LessThan(-0.13f));
+                var pose = type.GetMethod("PoseRider", instance);
+                var head = bones.First(bone => bone.name.EndsWith("Head"));
+                var faceInBoard = (Vector3)type.GetField("m_AvatarFaceInBoard", instance).GetValue(tool);
+                var headBind = (Quaternion)type.GetField("m_HeadBind", instance).GetValue(tool);
+                Vector3 faceInHead = Quaternion.Inverse(headBind) * faceInBoard;
+
+                var pelvis = (Transform)type.GetField("m_Pelvis", instance).GetValue(tool);
+                foreach (bool switchPush in new[] { false, true })
+                {
+                    float sign = switchPush ? -1f : 1f;
+                    var pushingFoot = switchPush ? leftFoot : rightFoot;
+                    var supportFoot = switchPush ? rightFoot : leftFoot;
+                    type.GetField("m_RidingFakie", instance).SetValue(tool, switchPush);
+                    type.GetField("m_PushSwitch", instance).SetValue(tool, switchPush);
+                    type.GetField("m_FakiePose", instance).SetValue(tool, switchPush ? 1f : 0f);
+                    pose.Invoke(tool, new object[] { 0f });
+                    Assert.That(Vector3.Dot(head.rotation * faceInHead, model.forward * sign), Is.GreaterThan(0.95f));
+                    Assert.That(pelvis.localPosition.z * sign, Is.LessThan(-0.04f));
+                    float footAtRest = model.InverseTransformPoint(pushingFoot.position).z * sign;
+                    pose.Invoke(tool, new object[] { 0.13f });
+                    Assert.That(model.InverseTransformPoint(pushingFoot.position).z * sign, Is.GreaterThan(footAtRest + 0.02f));
+                    pose.Invoke(tool, new object[] { 0.41f });
+                    var plantedFoot = model.InverseTransformPoint(pushingFoot.position);
+                    Assert.That(plantedFoot.z * sign, Is.GreaterThan(0.10f));
+                    Assert.That(plantedFoot.x, Is.GreaterThan(0.10f));
+                    Assert.That(model.InverseTransformPoint(supportFoot.position).z * sign, Is.GreaterThan(0.12f));
+                    pose.Invoke(tool, new object[] { 0.67f });
+                    Assert.That(model.InverseTransformPoint(pushingFoot.position).z * sign, Is.LessThan(-0.10f));
+                    Assert.That(model.InverseTransformPoint(supportFoot.position).z * sign, Is.GreaterThan(0.12f));
+                }
+
 
                 body.constraints = RigidbodyConstraints.FreezeRotation;
                 board.GetComponent<SphereCollider>().radius = 0.045f * App.METERS_TO_UNITS;

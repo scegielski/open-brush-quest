@@ -10,7 +10,9 @@ namespace TiltBrush
     {
         private Mesh m_LocatorMesh;
         private Material m_LocatorMaterial;
+        private Material m_SwitchArrowMaterial;
         private MeshRenderer m_Locator;
+        private MeshRenderer m_PushDirectionArrow;
 
         private void CreateSkaterLocator(Transform head)
         {
@@ -74,8 +76,50 @@ namespace TiltBrush
             m_Locator.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg);
         }
 
+        private void CreatePushDirectionArrow()
+        {
+            if (m_LocatorMesh == null)
+                return;
+
+            var arrow = new GameObject("Standstill push direction") { layer = gameObject.layer };
+            arrow.transform.SetParent(m_Model, false);
+            arrow.transform.localScale = Vector3.one * 0.21f;
+            arrow.AddComponent<MeshFilter>().sharedMesh = m_LocatorMesh;
+            m_SwitchArrowMaterial = new Material(m_LocatorMaterial) { color = new Color(0.25f, 1f, 0.38f) };
+            m_PushDirectionArrow = arrow.AddComponent<MeshRenderer>();
+            m_PushDirectionArrow.sharedMaterial = m_LocatorMaterial;
+            m_PushDirectionArrow.shadowCastingMode = ShadowCastingMode.Off;
+            m_PushDirectionArrow.receiveShadows = false;
+            m_PushDirectionArrow.enabled = false;
+        }
+
+        private void UpdatePushDirectionArrow()
+        {
+            if (m_PushDirectionArrow == null)
+                return;
+
+            bool fakie = m_PushTime > 0f ? m_PushSwitch : m_RidingFakie;
+            m_PushDirectionArrow.enabled = m_RideSupport != null && !m_GrabHand.HasValue && !m_ShowXRayOverlay &&
+                !m_Locator.enabled && !m_Sliding && m_GrindRail == null &&
+                (fakie || m_Body.linearVelocity.sqrMagnitude < Mathf.Pow(kPushSteerAtRest * RideMeter, 2f));
+            if (!m_PushDirectionArrow.enabled)
+                return;
+
+            m_PushDirectionArrow.sharedMaterial = fakie ? m_SwitchArrowMaterial : m_LocatorMaterial;
+            float direction = fakie ? -1f : 1f;
+            m_PushDirectionArrow.transform.SetLocalPositionAndRotation(new Vector3(0f, 0.053f, 0.245f * direction),
+                Quaternion.LookRotation(Vector3.up, Vector3.right * direction));
+        }
+
+
         private void ReleaseSkaterLocator()
         {
+            if (m_PushDirectionArrow != null)
+            {
+                m_PushDirectionArrow.enabled = false;
+                Destroy(m_PushDirectionArrow.gameObject);
+            }
+            m_PushDirectionArrow = null;
             if (m_Locator != null)
             {
                 m_Locator.enabled = false;
@@ -85,6 +129,8 @@ namespace TiltBrush
                 Destroy(m_LocatorMesh);
             if (m_LocatorMaterial != null)
                 Destroy(m_LocatorMaterial);
+            if (m_SwitchArrowMaterial != null)
+                Destroy(m_SwitchArrowMaterial);
             m_Locator = null;
         }
     }

@@ -34,13 +34,12 @@ namespace TiltBrush
             private readonly Quaternion m_UpperBind;
             private readonly Quaternion m_LowerBind;
             private readonly Quaternion m_EndBind;
-            private readonly Quaternion m_PushingFootInBoard;
+            private readonly Vector3 m_ToeDirectionInBoard;
             private readonly Quaternion m_RegularFootInBoard;
             private readonly Quaternion m_FakieFootInBoard;
             private readonly Vector3 m_AnkleToShoeCenter;
 
-            public DrivenLimb(Transform upper, Transform lower, Transform end, Transform board, Transform toe = null,
-                bool fakie = false)
+            public DrivenLimb(Transform upper, Transform lower, Transform end, Transform board, Transform toe = null)
             {
                 m_Upper = upper;
                 m_Lower = lower;
@@ -58,11 +57,12 @@ namespace TiltBrush
                 float reverseYaw = Vector3.SignedAngle(toeDirection, Vector3.back, Vector3.up);
                 m_RegularFootInBoard = Quaternion.AngleAxis(forwardYaw * 0.31f, Vector3.up) * endInBoard;
                 m_FakieFootInBoard = Quaternion.AngleAxis(reverseYaw * 0.31f, Vector3.up) * endInBoard;
-                m_PushingFootInBoard = Quaternion.AngleAxis(fakie ? reverseYaw : forwardYaw, Vector3.up) * endInBoard;
+                m_ToeDirectionInBoard = Quaternion.Inverse(endInBoard) * toeDirection;
             }
 
             public void Pose(Vector3 target, Vector3 bendTarget, Transform board, bool plantFoot,
-                float push = 0f, float fakie = 0f, float extensionLimit = 1f)
+                float push = 0f, float fakie = 0f, float extensionLimit = 1f,
+                Vector3 travel = default, float heelLift = 0f)
             {
                 m_Upper.localRotation = m_UpperBind;
                 m_Lower.localRotation = m_LowerBind;
@@ -72,7 +72,9 @@ namespace TiltBrush
                 if (plantFoot)
                 {
                     var ridingFoot = Quaternion.Slerp(m_RegularFootInBoard, m_FakieFootInBoard, fakie);
-                    footRotation = board.rotation * Quaternion.Slerp(ridingFoot, m_PushingFootInBoard, push);
+                    float yaw = Vector3.SignedAngle(ridingFoot * m_ToeDirectionInBoard, travel, Vector3.up);
+                    var toeOff = Quaternion.AngleAxis(heelLift, Vector3.Cross(Vector3.up, travel));
+                    footRotation = board.rotation * toeOff * Quaternion.AngleAxis(yaw * push, Vector3.up) * ridingFoot;
                     target -= footRotation * m_AnkleToShoeCenter;
                 }
 
@@ -177,7 +179,7 @@ namespace TiltBrush
                     (leftToe.position - leftFoot.position) + (rightToe.position - rightFoot.position));
                 m_AvatarFaceInBoard = Vector3.ProjectOnPlane(forwardInBoard, Vector3.up).normalized;
             }
-            m_AvatarFrontLeg = new DrivenLimb(leftHip, leftKnee, leftFoot, m_Model, leftToe, fakie: true);
+            m_AvatarFrontLeg = new DrivenLimb(leftHip, leftKnee, leftFoot, m_Model, leftToe);
             m_AvatarBackLeg = new DrivenLimb(rightHip, rightKnee, rightFoot, m_Model, rightToe);
             m_AvatarFrontArm = new DrivenLimb(leftArm, leftElbow, leftHand, m_Model);
             m_AvatarBackArm = new DrivenLimb(rightArm, rightElbow, rightHand, m_Model);
@@ -229,24 +231,24 @@ namespace TiltBrush
             return material;
         }
 
-        private void PosePunkAvatar(float frontAlignment, float backAlignment, float stance, Vector3 pushDirection, float stride)
+        private void PosePunkAvatar(float frontAlignment, float backAlignment, Vector3 travel, float heelLift,
+            bool switchPush)
         {
             if (m_AvatarHips == null)
                 return;
 
             m_AvatarHips.position = m_Pelvis.position;
             m_AvatarHips.rotation = m_Model.rotation * m_Pelvis.localRotation * m_HipBind;
-            float pushYaw = Vector3.SignedAngle(m_AvatarFaceInBoard, pushDirection, Vector3.up);
-            m_AvatarChest.rotation = m_Model.rotation * Quaternion.Slerp(m_Chest.localRotation,
-                Quaternion.AngleAxis(pushYaw * 0.72f, Vector3.up) * m_Chest.localRotation,
-                Mathf.Clamp01(stride * 0.9f)) * m_ChestBind;
-            m_AvatarHead.rotation = m_Model.rotation * Quaternion.AngleAxis(
-                Mathf.LerpAngle(-76f * stance, pushYaw, Mathf.Clamp01(stride * 1.8f)), Vector3.up) * m_HeadBind;
+            m_AvatarChest.rotation = m_Chest.rotation * m_ChestBind;
+            float gazeYaw = Vector3.SignedAngle(m_AvatarFaceInBoard, travel, Vector3.up);
+            m_AvatarHead.rotation = m_Model.rotation * Quaternion.AngleAxis(gazeYaw, Vector3.up) * m_HeadBind;
             Vector3 ankleHeight = Vector3.up * 0.055f;
             m_AvatarFrontLeg.Pose(m_Model.TransformPoint(m_FrontShoe.localPosition + ankleHeight),
-                m_FrontShin.position, m_Model, plantFoot: true, push: frontAlignment, fakie: m_FakiePose);
+                m_FrontShin.position, m_Model, plantFoot: true, push: frontAlignment, fakie: m_FakiePose,
+                travel: travel, heelLift: switchPush ? heelLift : 0f);
             m_AvatarBackLeg.Pose(m_Model.TransformPoint(m_PushShoe.localPosition + ankleHeight),
-                m_PushShin.position, m_Model, plantFoot: true, push: backAlignment, fakie: m_FakiePose);
+                m_PushShin.position, m_Model, plantFoot: true, push: backAlignment, fakie: m_FakiePose,
+                travel: travel, heelLift: switchPush ? 0f : heelLift);
             m_AvatarFrontArm.Pose(m_FrontArm.Hand.position, m_FrontArm.Forearm.position, m_Model, plantFoot: false,
                 extensionLimit: Mathf.Lerp(0.964f, 1f, AirGrabWeight()));
             m_AvatarBackArm.Pose(m_BackArm.Hand.position, m_BackArm.Forearm.position, m_Model, plantFoot: false,

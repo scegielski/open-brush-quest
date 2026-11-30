@@ -126,6 +126,7 @@ namespace TiltBrush
             m_Steering = 0f;
             m_SteeringStrength = m_SlidePose = 0f;
             m_SlideHeld = m_Sliding = false;
+            ResetSlideTurn();
             m_TurnIntent = m_TurnIntentTime = 0f;
             m_GrabHand = null;
             m_GrabController = null;
@@ -397,6 +398,7 @@ namespace TiltBrush
             m_Body.interpolation = RigidbodyInterpolation.Interpolate;
             CreateRiderCollision(bodyObject.transform);
             CreateModel(bodyObject.transform);
+            CreatePushDirectionArrow();
             CreateRideAudio(bodyObject);
             m_Model.rotation = Quaternion.LookRotation(m_Heading);
         }
@@ -503,6 +505,7 @@ namespace TiltBrush
             if (m_GrabHand.HasValue || m_DropInReady || m_DropInTime > 0f || m_StallTime > 0f)
             {
                 ResetOllie();
+                ResetSlideTurn();
                 m_PumpHeld = false;
                 m_PumpCharge = 0f;
             }
@@ -572,7 +575,7 @@ namespace TiltBrush
             bool activeInput = Time.frameCount - m_InputFrame <= 1;
             if (!grounded || onTransition)
                 m_PushTime = 0f;
-            if (grounded && m_VertDropSurface == null)
+            if (grounded && m_VertDropSurface == null && m_PushTime <= 0f)
                 m_RidingFakie = RidingFakie(velocity, m_Heading, RideMeter, m_RidingFakie);
             Vector3 bodyForward = m_VertDropSurface != null ? DropInForward(m_Heading, m_RideNormal)
                 : RideForward(m_Heading, m_RideNormal);
@@ -595,6 +598,7 @@ namespace TiltBrush
                 m_SkatePhysics.Simulate(dt);
                 return;
             }
+            ResetSlideTurn();
             UpdatePump(onTransition, hit.normal, velocity, activeInput, dt);
             if (m_AirTime <= 0f && m_KickTurnTime <= 0f)
                 UpdateTileRoll(grounded, hit, velocity, dt);
@@ -608,21 +612,33 @@ namespace TiltBrush
             m_RollingSpeed = grounded ? Vector3.ProjectOnPlane(velocity, hit.normal).magnitude : 0f;
             if (grounded)
             {
+                bool canAimPush = !onTransition && m_VertDropSurface == null &&
+                    m_PushTime <= 0f && m_RollingSpeed < kPushSteerAtRest * RideMeter;
+
                 float turnRate = Mathf.Lerp(160f, 85f, velocity.magnitude / (7f * RideMeter));
-                if (activeInput && m_SteeringStrength > 0f && m_VertDropSurface == null)
+                if (activeInput && m_SteeringStrength > 0f && m_VertDropSurface == null && !PushStepping)
                 {
                     Vector3 travelHeading = m_RidingFakie ? -m_Heading : m_Heading;
-                    float turn = Mathf.Clamp(SteeringAngle(travelHeading), -turnRate * dt, turnRate * dt) * m_SteeringStrength;
-                    m_Heading = Quaternion.AngleAxis(turn, Vector3.up) * m_Heading;
+                    if (canAimPush)
+                        m_Heading = PushHeadingAtRest(m_Heading, m_DesiredTravel, m_RidingFakie);
+                    else
+                    {
+                        float turn = Mathf.Clamp(SteeringAngle(travelHeading),
+                            -turnRate * dt, turnRate * dt) * m_SteeringStrength;
+                        m_Heading = Quaternion.AngleAxis(turn, Vector3.up) * m_Heading;
+                    }
                 }
                 Vector3 forward = m_VertDropSurface != null ? DropInForward(m_Heading, hit.normal)
                     : RideForward(m_Heading, hit.normal);
                 Vector3 tangent = Vector3.ProjectOnPlane(velocity, hit.normal);
-                Vector3 steered = RedirectRollingVelocity(tangent, forward, dt);
+                Vector3 steered = !onTransition && m_PushTime <= 0f &&
+                    tangent.magnitude < kPushSteerAtRest * RideMeter && activeInput && m_SteeringStrength > 0f
+                    ? (m_RidingFakie ? -forward : forward) * tangent.magnitude
+                    : RedirectRollingVelocity(tangent, forward, dt);
                 m_Body.AddForce(steered - tangent, ForceMode.VelocityChange);
                 m_Body.AddForce(-tangent * 0.065f, ForceMode.Acceleration);
                 if (!onTransition)
-                    AdvancePush(activeInput, forward, steered, dt);
+                    AdvancePush(activeInput, forward, steered, hit, dt);
             }
             m_RequestedPush = false;
 
@@ -680,14 +696,13 @@ namespace TiltBrush
             {
                 float bank = RollingBoardBank(m_Lean.x, m_RollingSpeed / RideMeter, m_RidingFakie) * (1f - m_SlidePose);
                 m_Model.rotation = Quaternion.Slerp(m_Model.rotation,
-                    Quaternion.AngleAxis(74f * m_SlidePose * m_SlideSign, up) *
+                    Quaternion.AngleAxis(SlideYaw, up) *
                     Quaternion.LookRotation(forward, up) * Quaternion.AngleAxis(bank, Vector3.forward),
-                    1f - Mathf.Exp(-18f * Time.deltaTime));
+                    1f - Mathf.Exp(-(PushStepping ? 36f : 18f) * Time.deltaTime));
             }
-            float pushProgress = m_PushTime > 0f ? 1f - m_PushTime / kPushDuration : 0f;
+            float pushProgress = m_PushTime > 0f ? PushPhase(PushCycleSeconds - m_PushTime, m_PushContactSeconds) : 0f;
             bool pushing = m_PushTime > 0f;
-            bool poseFakie = pushing ? m_PushFakie : m_RidingFakie;
-            m_FakiePose = Mathf.MoveTowards(m_FakiePose, poseFakie ? 1f : 0f,
+            m_FakiePose = Mathf.MoveTowards(m_FakiePose, (pushing ? m_PushSwitch : m_RidingFakie) ? 1f : 0f,
                 (pushing ? 12f : 5f) * Time.deltaTime);
             m_Lean = Vector2.Lerp(m_Lean, m_LeanTarget, 1f - Mathf.Exp(-10f * Time.deltaTime));
             m_PumpPose = Mathf.MoveTowards(m_PumpPose, m_PumpHeld ? 1f : 0f,
@@ -697,6 +712,7 @@ namespace TiltBrush
             UpdateSkeletonOverlay();
             UpdateSkaterXRay();
             UpdateSkaterLocator();
+            UpdatePushDirectionArrow();
             UpdateRideAudio();
         }
 
@@ -768,22 +784,27 @@ namespace TiltBrush
             float stride = Mathf.Sin(Mathf.PI * pushProgress) * (1f - tuck);
             float baseCrouch = 1f - Mathf.Max(tuck, pump);
             float stance = Mathf.Lerp(1f, -1f, m_FakiePose);
-            float pushDirection = m_PushFakie ? -1f : 1f;
-            Vector3 pushAlong = PushPoseDirection(m_PushFakie, m_Model.InverseTransformDirection(m_PushTravelHeading));
-            m_Pelvis.localPosition = new Vector3(0.07f + 0.13f * m_Lean.x,
-                0.77f - kDeckVisualHeightShift - 0.12f * baseCrouch - 0.125f * stride,
-                0.035f * stance + 0.09f * m_Lean.y);
-            float reachForward = Mathf.SmoothStep(0f, 0.12f, Mathf.InverseLerp(0f, 0.42f, pushProgress)) *
-                (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.46f, 0.70f, pushProgress)));
-            m_Pelvis.localPosition += Vector3.ProjectOnPlane(pushAlong, Vector3.up).normalized * reachForward;
+            bool switchPush = pushProgress > 0f && m_PushSwitch;
+            bool poseFakie = pushProgress > 0f ? switchPush : m_RidingFakie;
+            Vector3 travel = poseFakie ? Vector3.back : Vector3.forward;
+            float leanAcrossDeck = BoardLocalLean(m_Lean.x, poseFakie);
+            float alignment = PushFootAlignment(pushProgress);
+            m_Pelvis.localPosition = new Vector3(0.07f + 0.13f * leanAcrossDeck,
+                0.77f - kDeckVisualHeightShift - 0.12f * baseCrouch - 0.075f * stride,
+                -0.055f * stance + 0.09f * m_Lean.y);
+            float weightForward = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.23f, kPlantStart, pushProgress));
+            m_Pelvis.localPosition += (travel * (0.18f * weightForward) - Vector3.right * 0.10f) * alignment;
             m_Pelvis.localPosition += new Vector3(-0.10f, -0.36f, -0.04f) * tuck +
                 new Vector3(-0.04f, -0.055f, 0.16f) * extension +
                 new Vector3(0.045f, -0.29f, 0.02f) * pump;
-            m_Pelvis.localRotation = Quaternion.Euler(8f * m_Lean.y, -8f * stance - 24f * stride * pushDirection, -14f * m_Lean.x);
+            m_Pelvis.localRotation = Quaternion.Euler(8f * m_Lean.y,
+                -8f * stance - 42f * travel.z * alignment, -14f * leanAcrossDeck);
             m_Chest.localPosition = m_Pelvis.localPosition + Vector3.up * 0.08f;
-            m_Chest.localRotation = Quaternion.Euler(12f * stride + 22f * m_Lean.y + 14f * tuck + 13f * extension + 14f * pump,
-                -19f * stance - 32f * stride * pushDirection + m_AirSpinSign * (34f * AirTuck() + 17f * extension),
+            m_Chest.localRotation = Quaternion.Euler(22f * m_Lean.y + 14f * tuck + 13f * extension + 14f * pump,
+                -19f * stance + m_AirSpinSign * (34f * AirTuck() + 17f * extension),
                 -9f * baseCrouch - 29f * m_Lean.x - 16f * tuck - 24f * extension);
+            m_Chest.localRotation = Quaternion.AngleAxis(-49f * travel.z * alignment, Vector3.up) *
+                m_Chest.localRotation * Quaternion.AngleAxis(-11f * alignment, Vector3.forward);
             if (m_GrindRail != null && m_GrindMove == CopingMove.SlashGrind)
             {
                 Vector3 inward = m_Model.InverseTransformDirection(m_GrindRail.Inward(m_GrindDistance));
@@ -800,12 +821,14 @@ namespace TiltBrush
 
             Vector3 frontHip = m_Pelvis.localPosition + m_Pelvis.localRotation * new Vector3(-0.03f, -0.04f, 0.13f);
             Vector3 pushHip = m_Pelvis.localPosition + m_Pelvis.localRotation * new Vector3(0.06f, -0.04f, -0.13f);
-            float alignment = PushFootAlignment(pushProgress);
-            float frontAlignment = m_PushFakie ? alignment : 0f;
-            float backAlignment = m_PushFakie ? 0f : alignment;
-            Vector3 hips = m_Pelvis.localPosition;
-            m_FrontShoe.localPosition = m_PushFakie ? PushFootPosition(pushProgress, true, pushAlong, hips) : kFrontFoot;
-            m_PushShoe.localPosition = !m_PushFakie ? PushFootPosition(pushProgress, false, pushAlong, hips) : kBackFoot;
+            Vector3? contact = null;
+            if (m_PushTime > 0f && pushProgress >= kPlantStart)
+                contact = pushProgress < kPlantEnd ? m_Model.InverseTransformPoint(m_PushGroundShoe) : m_PushReleaseInBoard;
+            float heelLift = PushHeelLift(pushProgress);
+            var pushFoot = PushFootPosition(pushProgress, switchPush, contact) +
+                Vector3.up * (0.07f * Mathf.Sin(heelLift * Mathf.Deg2Rad));
+            m_FrontShoe.localPosition = switchPush ? pushFoot : kFrontFoot;
+            m_PushShoe.localPosition = switchPush ? kBackFoot : pushFoot;
             m_PushShoe.localPosition -= Vector3.forward * (0.15f * extension);
             if (m_OllieTime > 0f)
             {
@@ -814,24 +837,35 @@ namespace TiltBrush
                 m_PushShoe.localPosition += m_OlliePoseStrength * OllieFootOffset(OllieProgress, !noseIsFront, m_OllieDirection);
             }
             float footYaw = -28f * stance;
-            m_FrontShoe.localRotation = Quaternion.Euler(0f, Mathf.Lerp(footYaw, 90f, frontAlignment), 0f);
-            m_PushShoe.localRotation = Quaternion.Euler(0f, Mathf.Lerp(footYaw, -90f, backAlignment), 0f);
-            PoseLeg(m_FrontLeg, m_FrontShin, frontHip, m_FrontShoe.localPosition);
-            PoseLeg(m_PushLeg, m_PushShin, pushHip, m_PushShoe.localPosition, tuck * (0.64f + 0.34f * extension));
+            float frontAlignment = alignment * (switchPush ? 1f : 0.75f);
+            float backAlignment = alignment * (switchPush ? 0.75f : 1f);
+            var toeTilt = Quaternion.AngleAxis(heelLift, Vector3.Cross(Vector3.up, travel));
+            m_FrontShoe.localRotation = (switchPush ? toeTilt : Quaternion.identity) *
+                Quaternion.Euler(0f, Mathf.LerpAngle(footYaw, 90f * travel.z, frontAlignment), 0f);
+            m_PushShoe.localRotation = (switchPush ? Quaternion.identity : toeTilt) *
+                Quaternion.Euler(0f, Mathf.LerpAngle(footYaw, 90f * travel.z, backAlignment), 0f);
+            Vector3 kneeDirection = Vector3.Lerp(Vector3.right, travel, alignment * 0.9f);
+            PoseLeg(m_FrontLeg, m_FrontShin, frontHip, m_FrontShoe.localPosition, kneeDirection);
+            PoseLeg(m_PushLeg, m_PushShin, pushHip, m_PushShoe.localPosition, kneeDirection,
+                tuck * (0.64f + 0.34f * extension));
 
-            PoseArm(m_FrontArm, 1f, stride, tuck, extension);
-            PoseArm(m_BackArm, -1f, stride, tuck, extension);
-            PosePunkAvatar(frontAlignment, backAlignment, stance, pushAlong, stride);
+            float swing = alignment * Mathf.Lerp(-0.13f, 0.14f, Mathf.InverseLerp(0.30f, 0.71f, pushProgress));
+            Vector3 armSwing = travel * (switchPush ? -swing : swing);
+            PoseArm(m_FrontArm, 1f, stride, tuck, extension, armSwing);
+            PoseArm(m_BackArm, -1f, stride, tuck, extension, -armSwing);
+            PosePunkAvatar(frontAlignment, backAlignment, travel, heelLift, switchPush);
         }
 
         private void PoseArm((Transform Upper, Transform Forearm, Transform Hand) arm, float side,
-            float stride, float tuck, float extension)
+            float stride, float tuck, float extension, Vector3 swing)
         {
             Vector3 shoulder = m_Chest.localPosition + m_Chest.localRotation * new Vector3(0f, 0.38f, side * 0.17f);
             float balance = Mathf.Max(stride, Mathf.Max(Mathf.Abs(m_Lean.x) * 0.55f, m_SlidePose * 0.75f));
             Vector3 elbow = shoulder + new Vector3(-0.045f, -0.20f, side * (0.065f + 0.08f * balance));
-            Vector3 wrist = elbow + new Vector3(0.13f + 0.13f * side * stride, -0.17f + 0.09f * stride,
+            Vector3 wrist = elbow + new Vector3(0.13f, -0.17f + 0.04f * stride,
                 side * (0.07f + 0.10f * balance));
+            elbow += swing * 0.45f;
+            wrist += swing;
             bool leadingHand = side > 0f;
             float grab = AirGrabWeight();
             if (leadingHand)
@@ -872,10 +906,11 @@ namespace TiltBrush
             return part.transform;
         }
 
-        private static void PoseLeg(Transform thigh, Transform shin, Vector3 hip, Vector3 foot, float straighten = 0f)
+        private static void PoseLeg(Transform thigh, Transform shin, Vector3 hip, Vector3 foot,
+            Vector3 kneeDirection, float straighten = 0f)
         {
             Vector3 axis = foot - hip;
-            Vector3 bend = Vector3.ProjectOnPlane(Vector3.right, axis).normalized;
+            Vector3 bend = Vector3.ProjectOnPlane(kneeDirection, axis).normalized;
             float kneeOffset = Mathf.Sqrt(Mathf.Max(0f, 0.40f * 0.40f - axis.sqrMagnitude * 0.25f)) *
                 Mathf.Lerp(1f, 0.23f, straighten);
             Vector3 knee = (hip + foot) * 0.5f + bend * kneeOffset;
