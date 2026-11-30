@@ -19,7 +19,7 @@ namespace TiltBrush
         private EnvironmentCaptureMaps m_Captured;
         private EnvironmentCaptureGuide m_CoverageGuide;
         private EnvironmentCaptureLighting m_SceneLighting;
-        private RoomCaptureHud m_Hud;
+        private HeadsetStatusHud m_Hud;
         private float m_HudCloseTime;
         private string m_Status = "No room captured";
         private Vector3 m_CapturePosition;
@@ -58,7 +58,8 @@ namespace TiltBrush
 
             s_Instance.m_Camera = new QuestEnvironmentCamera();
             s_Instance.ReleaseHud();
-            s_Instance.m_Hud = new RoomCaptureHud(ViewpointScript.Head, s_Instance.gameObject.layer);
+            s_Instance.m_Hud = new HeadsetStatusHud(ViewpointScript.Head, s_Instance.gameObject.layer,
+                "Room Capture HUD", new Vector3(0f, -0.18f, 0.9f));
             s_Instance.SetStatus("Opening headset camera");
             s_Instance.m_Startup = s_Instance.StartCoroutine(s_Instance.OpenCamera());
         }

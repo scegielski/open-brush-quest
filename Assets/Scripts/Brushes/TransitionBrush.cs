@@ -84,6 +84,14 @@ namespace TiltBrush
         private const int kCopingDimensionShift = 15;
         internal const float SteelRadius = DefaultSteelDiameterInches * 0.5f * UnitsPerInch;
         internal const float TileBandWidth = 0.15f * App.METERS_TO_UNITS;
+
+        internal static float TileStartBelowCoping(StrokeData stroke, CopingKind coping) => coping switch
+        {
+            CopingKind.Pool => PoolDimensions(stroke.m_TransitionFinish, stroke.m_BrushScale).x *
+                (kNoseDrop / kNoseProjection),
+            CopingKind.Steel => SteelDiameterInchesFor(stroke) * 0.5f * UnitsPerInch * stroke.m_BrushScale,
+            _ => 0f,
+        };
         internal const int MinTileRows = 1;
         internal const int MaxTileRows = 12;
         internal const int DefaultTileRows = 3;
@@ -723,10 +731,40 @@ namespace TiltBrush
         private Vector3 GetStationHeading(int station, bool tracksController, bool hasOffsets, Vector3? fixedHeading)
         {
             Quaternion orientation = m_Stations[station].point.m_Orient;
+            return ResolveFrameHeading(orientation, tracksController, hasOffsets, fixedHeading,
+                tracksController || fixedHeading.HasValue ? default : StationTangent(station, m_ClosedSweep));
+        }
+
+        private static Vector3 ResolveFrameHeading(Quaternion orientation, bool tracksController,
+            bool hasOffsets, Vector3? fixedHeading, Vector3 tangent)
+        {
             if (tracksController)
                 return HorizontalHeading(orientation);
-            Vector3 heading = fixedHeading ?? StationTangent(station, m_ClosedSweep);
+            Vector3 heading = fixedHeading ?? tangent;
             return hasOffsets ? orientation * heading : heading;
+        }
+
+        internal static Vector3 RideFaceDirection(StrokeData stroke, int index, bool closed)
+        {
+            var points = stroke.m_ControlPoints;
+            int last = points.Length - 1;
+            int span = Mathf.Min(3, Mathf.Max(1, (last - 1) / 2));
+            int previous = closed ? (index - span + last) % last : Mathf.Max(0, index - span);
+            int next = closed ? (index + span) % last : Mathf.Min(last, index + span);
+            Vector3 arriving = Horizontal(points[index].m_Pos - points[previous].m_Pos).normalized;
+            Vector3 leaving = Horizontal(points[next].m_Pos - points[index].m_Pos).normalized;
+            Vector3 tangent = (arriving + leaving).normalized;
+            if (tangent == Vector3.zero)
+                tangent = leaving != Vector3.zero ? leaving : arriving;
+
+            bool autoOrient = SplineCurve.AutoOrients(stroke);
+            bool tracksController = !autoOrient && HasControllerHeading(stroke);
+            bool offsets = !autoOrient && HasHeadingOffsets(stroke);
+            Vector3? fixedHeading = !autoOrient && GetSavedOrientation(stroke) is Quaternion saved
+                ? HorizontalHeading(saved) : null;
+            var heading = ResolveFrameHeading(points[index].m_Orient, tracksController, offsets, fixedHeading, tangent);
+            int turns = QuarterTurnsFromFlags(stroke.m_Flags);
+            return Across(heading, autoOrient ? turns & 2 : turns).normalized;
         }
 
         private static Vector3 Horizontal(Vector3 vector) => new Vector3(vector.x, 0, vector.z);

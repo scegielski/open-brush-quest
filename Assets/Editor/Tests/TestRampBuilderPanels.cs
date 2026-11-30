@@ -15,6 +15,499 @@ namespace TiltBrush
 {
     public class TestRampBuilderPanels
     {
+        [TestCase(44f, 1.2f, (int)SkaterTool.CopingMove.AxleStall)]
+        [TestCase(45f, 1.4f, (int)SkaterTool.CopingMove.AxleStall)]
+        [TestCase(46f, 1.2f, (int)SkaterTool.CopingMove.RockAndRoll)]
+        [TestCase(45f, 3f, (int)SkaterTool.CopingMove.SlashGrind)]
+        [TestCase(46f, 3f, (int)SkaterTool.CopingMove.Boardslide)]
+        [TestCase(45f, 3.2f, (int)SkaterTool.CopingMove.SlashGrind)]
+        [TestCase(46f, 3.2f, (int)SkaterTool.CopingMove.Air)]
+        [TestCase(90f, 5f, (int)SkaterTool.CopingMove.Air)]
+        [TestCase(160f, 5f, (int)SkaterTool.CopingMove.SlashGrind)]
+        public void SkaterChoosesTheCopingTrickBySpeedAndApproach(float angle, float speed, int expected)
+        {
+            Vector3 travel = Quaternion.AngleAxis(angle, Vector3.up) * Vector3.forward;
+            Assert.That(SkaterTool.SelectCopingMove(travel + Vector3.up, Vector3.forward, speed),
+                Is.EqualTo((SkaterTool.CopingMove)expected));
+        }
+
+        [Test]
+        public void SkaterCanRequestAFiftyFiftyAtTheCoping()
+        {
+            Assert.That(SkaterTool.SelectCopingMove(Vector3.forward, Vector3.forward, 2.4f, true),
+                Is.EqualTo(SkaterTool.CopingMove.FiftyFifty));
+            Assert.That(SkaterTool.SelectCopingMove(Vector3.right, Vector3.forward, 2.4f, true),
+                Is.EqualTo(SkaterTool.CopingMove.Boardslide));
+            Assert.That(SkaterTool.SelectCopingMove(Vector3.forward, Vector3.forward, 0.2f, true),
+                Is.EqualTo(SkaterTool.CopingMove.AxleStall));
+        }
+
+        [Test]
+        public void KickTurnWaitsForTheTopOfTheClimb()
+        {
+            var ramp = new Vector3(-0.6f, 0.8f, 0f);
+            var uphill = new Vector3(0.8f, 0.6f, 0f);
+            Assert.That(SkaterTool.CanKickTurnBelowLip(ramp, uphill * 0.2f), Is.True);
+            Assert.That(SkaterTool.CanKickTurnBelowLip(ramp, uphill * 2f), Is.False);
+            Assert.That(SkaterTool.CanKickTurnBelowLip(ramp, -uphill * 2f), Is.False);
+            Assert.That(SkaterTool.CanKickTurnBelowLip(Vector3.up, Vector3.zero), Is.False);
+        }
+
+        [Test]
+        public void SkaterAvatarImportsAsASkinnedModel()
+        {
+            var avatar = SkaterTool.LoadPunkSkater();
+            Assert.That(avatar, Is.Not.Null);
+            Assert.That(avatar.GetComponentsInChildren<SkinnedMeshRenderer>(), Has.Length.GreaterThan(1));
+            var shader = Resources.Load<Shader>("SkaterAvatar/PunkSkaterSurface");
+            Assert.That(shader, Is.Not.Null);
+            Assert.That(ShaderUtil.ShaderHasError(shader), Is.False);
+            foreach (string texture in new[] { "Skin", "Eyes", "Brows", "Lashes", "Teeth" })
+                Assert.That(Resources.Load<Texture2D>("SkaterAvatar/" + texture), Is.Not.Null);
+        }
+
+        [Test]
+        public void SkaterStickDirectionsFollowHeadYawEvenWhenLookingDown()
+        {
+            var view = Quaternion.Euler(90f, 90f, 0f);
+            Assert.That(Vector3.Dot(SkaterTool.ViewRelativeTravel(Vector2.up, view), Vector3.right), Is.GreaterThan(0.99f));
+            Assert.That(Vector3.Dot(SkaterTool.ViewRelativeTravel(Vector2.down, view), Vector3.left), Is.GreaterThan(0.99f));
+            Assert.That(Vector3.Dot(SkaterTool.ViewRelativeTravel(Vector2.left, view), Vector3.forward), Is.GreaterThan(0.99f));
+            Assert.That(Vector3.Dot(SkaterTool.ViewRelativeTravel(Vector2.right, view), Vector3.back), Is.GreaterThan(0.99f));
+            Assert.That(SkaterTool.ViewRelativeTravel(Vector2.zero, view), Is.EqualTo(Vector3.zero));
+            Assert.That(SkaterTool.GrindExitAngle(Vector3.forward, Vector3.right, 1f), Is.GreaterThan(70f));
+        }
+
+        [Test]
+        public void SkaterSteeringRedirectsWithoutLosingSpeed()
+        {
+            var velocity = new Vector3(4f, 0f, 8f);
+            var redirected = SkaterTool.RedirectRollingVelocity(velocity, Vector3.forward, 0.02f);
+            Assert.That(redirected.magnitude, Is.EqualTo(velocity.magnitude).Within(0.0001f));
+            Assert.That(Vector3.Angle(redirected, Vector3.forward),
+                Is.LessThan(Vector3.Angle(velocity, Vector3.forward)));
+        }
+
+        [Test]
+        public void SkaterDropInUsesTheAuthoredRampFaceAlongTheStroke()
+        {
+            var stroke = new StrokeData
+            {
+                m_Flags = SketchMemoryScript.StrokeFlags.TransitionControllerHeading |
+                    TransitionBrush.FlagsForQuarterTurns(2),
+                m_ControlPoints = new[]
+                {
+                    new PointerManager.ControlPoint { m_Pos = Vector3.zero, m_Orient = Quaternion.identity },
+                    new PointerManager.ControlPoint { m_Pos = Vector3.forward, m_Orient = Quaternion.Euler(0, 90, 0) },
+                }
+            };
+            Assert.That(Vector3.Dot(TransitionBrush.RideFaceDirection(stroke, 0, false), Vector3.left),
+                Is.GreaterThan(0.999f));
+            Assert.That(Vector3.Dot(TransitionBrush.RideFaceDirection(stroke, 1, false), Vector3.forward),
+                Is.GreaterThan(0.999f));
+        }
+
+        [Test]
+        public void SkaterPumpRewardsDownhillAndBankedTurns()
+        {
+            var ramp = new Vector3(-0.6f, 0.8f, 0f);
+            var uphill = new Vector3(3.2f, 2.4f, 0f);
+            Assert.That(SkaterTool.PumpWindowBoost(ramp, uphill, 0f), Is.Zero);
+            Assert.That(SkaterTool.PumpWindowBoost(ramp, -uphill, 0f), Is.GreaterThan(1f));
+            Assert.That(SkaterTool.PumpWindowBoost(ramp, Vector3.forward * 4f, 0.8f), Is.GreaterThan(0.5f));
+            Assert.That(SkaterTool.PumpWindowBoost(Vector3.up, Vector3.forward * 4f, 0.8f), Is.Zero);
+        }
+
+        [Test]
+        public void SkaterAirRequiresAnUphillRampApproachAndCompletesTheSpinEarly()
+        {
+            var ramp = new Vector3(-0.8f, 0.6f, 0f);
+            var climb = new Vector3(3f, 4f, 0f);
+            Assert.That(SkaterTool.IsClimbingRamp(ramp, climb), Is.True);
+            Assert.That(SkaterTool.IsClimbingRamp(ramp, climb * 0.5f), Is.True);
+            Assert.That(SkaterTool.IsClimbingRamp(ramp, new Vector3(0f, 2f, 5f)), Is.False);
+            Assert.That(SkaterTool.IsClimbingRamp(ramp, -climb), Is.False);
+            Assert.That(SkaterTool.IsClimbingRamp(Vector3.up, climb), Is.False);
+            Assert.That(SkaterTool.AirSpinDegrees(0f), Is.EqualTo(0f));
+            Assert.That(SkaterTool.AirSpinDegrees(0.48f), Is.InRange(70f, 110f));
+            Assert.That(SkaterTool.AirSpinDegrees(0.8f), Is.EqualTo(180f));
+        }
+
+        [Test]
+        public void SkaterUsesSteeringDirectionAndExaggeratesHigherAirs()
+        {
+            Assert.That(SkaterTool.AirTurnDirection(0.6f, -1f), Is.EqualTo(1f));
+            Assert.That(SkaterTool.AirTurnDirection(-0.6f, 1f), Is.EqualTo(-1f));
+            Assert.That(SkaterTool.AirTurnDirection(0f, 1f), Is.EqualTo(1f));
+            Assert.That(SkaterTool.AirPoseIntensity(2f), Is.GreaterThan(SkaterTool.AirPoseIntensity(0.6f)));
+            Assert.That(SkaterTool.AirGrabTarget(-1f).x, Is.LessThan(0f));
+            Assert.That(SkaterTool.AirGrabTarget(1f).x, Is.GreaterThan(0f));
+        }
+
+        [Test]
+        public void SkaterPushLiftsThenPlantsTheCorrectFoot()
+        {
+            var forward = Vector3.forward;
+            Assert.That(SkaterTool.PushTravelDirection(forward, Vector3.zero), Is.EqualTo(forward));
+            Assert.That(SkaterTool.PushTravelDirection(forward, Vector3.back * 2f), Is.EqualTo(Vector3.back));
+            Assert.That(SkaterTool.RidingFakie(Vector3.back * 4f, forward, 10f, false), Is.True);
+            Assert.That(SkaterTool.RidingFakie(forward * 4f, forward, 10f, true), Is.False);
+            Assert.That(SkaterTool.RidingFakie(Vector3.zero, forward, 10f, true), Is.True);
+            Assert.That(SkaterTool.PushFootPosition(0.22f, false).y, Is.GreaterThan(SkaterTool.PushFootPosition(0f, false).y));
+            Assert.That(SkaterTool.PushFootPosition(0.55f, false).y, Is.LessThan(0f));
+            Assert.That(SkaterTool.PushFootPosition(0.55f, true).x, Is.LessThan(0f));
+            Assert.That(SkaterTool.PushFootPosition(0.55f, false).x, Is.GreaterThan(0f));
+            Assert.That(SkaterTool.PushFootAlignment(0f), Is.Zero);
+            Assert.That(SkaterTool.PushFootAlignment(0.55f), Is.EqualTo(1f));
+            Assert.That(SkaterTool.PushFootAlignment(1f), Is.Zero);
+            Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(0.43f, false), Vector3.forward), Is.GreaterThan(0.35f));
+            Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(0.43f, true), Vector3.back), Is.GreaterThan(0.35f));
+            Assert.That(SkaterTool.PushFootPosition(0.55f, false, Vector3.back).z, Is.LessThan(-0.25f));
+            Assert.That(SkaterTool.PushFootPosition(0.55f, true, Vector3.forward).z, Is.GreaterThan(0.25f));
+            Vector3 actualTravel = new Vector3(0.6f, 0f, -0.8f);
+            Vector3 translatedHips = new Vector3(0.17f, 0.55f, -0.3f);
+            Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(0.43f, true, actualTravel, translatedHips) -
+                translatedHips, actualTravel), Is.GreaterThan(0.35f));
+            for (int i = 0; i <= 16; ++i)
+            {
+                float phase = Mathf.Lerp(0.43f, 0.68f, i / 16f);
+                Assert.That(SkaterTool.PushFootPosition(phase, false).z, Is.GreaterThan(0.20f));
+                Assert.That(Vector3.Dot(SkaterTool.PushFootPosition(phase, true, actualTravel), actualTravel), Is.GreaterThan(0.20f));
+            }
+        }
+
+        [Test]
+        public void SkaterSlashLeansInAndBoardslideClearsTheDeckSideWheel()
+        {
+            Vector3 inward = Vector3.left;
+            Quaternion slash = SkaterTool.SlashGrindRotation(Vector3.forward, inward);
+            Assert.That(Vector3.Dot(slash * Vector3.forward, inward), Is.GreaterThan(0.45f));
+            Assert.That(Vector3.Dot(slash * Vector3.up, inward), Is.GreaterThan(0.5f));
+            Vector3 truck = Vector3.one;
+            Vector3 center = SkaterTool.SlashGrindBoardCenter(truck, slash, 1f);
+            Assert.That(Vector3.Dot(center - truck, inward), Is.GreaterThan(0.14f));
+            Assert.That(Vector3.Distance(center + slash * new Vector3(0f, -0.076f, -0.222f), truck), Is.LessThan(0.001f));
+
+            Quaternion slide = SkaterTool.BoardslideRotation(inward);
+            Vector3 outsideWheelFromDeck = new(0f, -0.09f + 0.0085f, -0.222f);
+            Assert.That((slide * outsideWheelFromDeck).y, Is.GreaterThan(0.02f));
+        }
+
+        [Test]
+        public void BoardBanksIntoTurnsAndItsWheelsSpinInBothDirections()
+        {
+            Assert.That(SkaterTool.RollingBoardBank(1f, 4f, false), Is.LessThan(-12f));
+            Assert.That(SkaterTool.RollingBoardBank(1f, 4f, true), Is.GreaterThan(12f));
+            Assert.That(SkaterTool.RollingBoardBank(1f, 0f, false), Is.Zero);
+            Assert.That(SkaterTool.AdvanceWheelAngle(90f, 1f, 0.01f), Is.GreaterThan(90f));
+            Assert.That(SkaterTool.AdvanceWheelAngle(90f, -1f, 0.01f), Is.LessThan(90f));
+            Assert.That(SkaterTool.AdvanceWheelAngle(90f, 0f, 1f), Is.EqualTo(90f));
+        }
+
+        [Test]
+        public void LocatorPointsTowardTheOffscreenSkater()
+        {
+            Assert.That(SkaterTool.SkaterArrowDirection(new Vector3(-2f, 0f, 1f)), Is.EqualTo(Vector2.left));
+            Assert.That(SkaterTool.SkaterArrowDirection(new Vector3(0f, 2f, 1f)), Is.EqualTo(Vector2.up));
+            Assert.That(SkaterTool.SkaterArrowDirection(new Vector3(1f, 0f, -2f)), Is.EqualTo(Vector2.right));
+        }
+
+        [Test]
+        public void CrossingTheWholeTileBandInOneTickStillRegistersAClick()
+        {
+            Assert.That(SkaterTool.TrySweptTileBand(new Vector3(0.1f, 0.1f, 0f),
+                new Vector3(0.1f, -0.24f, 0f), Vector3.zero, Vector3.right, 1f, out _), Is.True);
+            Assert.That(SkaterTool.TrySweptTileBand(new Vector3(0.8f, 0.1f, 0f),
+                new Vector3(0.8f, -0.24f, 0f), Vector3.zero, Vector3.right, 1f, out _), Is.False);
+        }
+
+        [Test]
+        public void TileContactIncludesTheLowerEdgeBelowRaisedCoping()
+        {
+            var stroke = new StrokeData { m_BrushScale = 1f };
+            float lipDrop = TransitionBrush.TileStartBelowCoping(stroke, TransitionBrush.CopingKind.Pool) /
+                App.METERS_TO_UNITS;
+            Assert.That(lipDrop, Is.GreaterThan(0.05f));
+            Vector3 edge = new Vector3(0.20f, -lipDrop - 0.18f, 0f);
+            Assert.That(SkaterTool.TrySweptTileBand(edge, edge, Vector3.zero, Vector3.right, 1f, out _, lipDrop), Is.True);
+            Vector3 below = edge + Vector3.down * 0.08f;
+            Assert.That(SkaterTool.TrySweptTileBand(below, below, Vector3.zero, Vector3.right, 1f, out _, lipDrop), Is.False);
+        }
+
+        [Test]
+        public void DeckAndVertContactsHaveDistinctBehavior()
+        {
+            Assert.That(SkaterTool.IsDeckContact(Vector3.up, 1f), Is.True);
+            Assert.That(SkaterTool.IsDeckContact(Vector3.up, 0f), Is.False);
+            Assert.That(SkaterTool.RideForward(Vector3.right, Vector3.right), Is.EqualTo(Vector3.down));
+            Assert.That(SkaterTool.AimsForDeck(Vector3.right + Vector3.up, Vector3.right, Vector3.right), Is.True);
+            Assert.That(SkaterTool.AimsForDeck(Vector3.right + Vector3.up, Vector3.left, Vector3.right), Is.False);
+            Assert.That(SkaterTool.CanRollOnGrind(new Vector3(-6f, 0f, 20f), Vector3.forward, Vector3.left, 10f), Is.True);
+            Assert.That(SkaterTool.CanRollOnGrind(Vector3.left * 20f, Vector3.forward, Vector3.left, 10f), Is.False);
+            var wall = new Vector3(0.8f, 0.6f, 0f);
+            Assert.That(SkaterTool.CanRecoverSideways(wall, Vector3.forward, Vector3.forward), Is.True);
+            Assert.That(SkaterTool.CanRecoverSideways(wall, Vector3.forward, Vector3.forward * 2f), Is.False);
+            Assert.That(SkaterTool.CanRecoverSideways(wall, Vector3.right, Vector3.zero), Is.False);
+            var perch = Quaternion.Euler(-9f, 45f, 0f);
+            Vector3 coping = new Vector3(2f, 3f, 4f);
+            Vector3 board = SkaterTool.DropInBoardCenter(coping, perch, 1f);
+            Assert.That(Vector3.Distance(board + perch * new Vector3(0f, 0.0134f, -0.320f), coping), Is.LessThan(0.001f));
+
+            Vector3 original = coping - perch * new Vector3(0f, 0.039f, -0.393f);
+            float setbackInches = Vector3.Dot(original - board, Quaternion.Euler(0f, 45f, 0f) * Vector3.forward) / 0.0254f;
+            Assert.That(setbackInches, Is.EqualTo(3f).Within(0.1f));
+        }
+
+        [Test]
+        public void DropInAimsDownTheFaceEvenWhenTheCopingHeadingIsSkewed()
+        {
+            Vector3 wall = new Vector3(0.999f, 0.044f, 0f).normalized;
+            Vector3 direction = SkaterTool.DropInForward(new Vector3(0.96f, 0f, 0.28f), wall);
+            Assert.That(Vector3.Dot(direction, wall), Is.EqualTo(0f).Within(0.0001f));
+            Assert.That(direction.y, Is.LessThan(-0.99f));
+            Assert.That(direction.z, Is.EqualTo(0f).Within(0.0001f));
+            Assert.That(SkaterTool.DropInForward(Vector3.forward, Vector3.up), Is.EqualTo(Vector3.forward));
+        }
+
+        [Test]
+        public void SlashGrindsLastLongerAtHigherSpeedAlongTheCoping()
+        {
+            Assert.That(SkaterTool.SlashGrindDuration(0.9f), Is.InRange(0.4f, 0.5f));
+            Assert.That(SkaterTool.SlashGrindDuration(3f), Is.GreaterThan(SkaterTool.SlashGrindDuration(1f)));
+            Assert.That(SkaterTool.SlashGrindDuration(-6f), Is.EqualTo(SkaterTool.SlashGrindDuration(6f)));
+            Assert.That(SkaterTool.SlashGrindDuration(7f), Is.GreaterThan(1.5f));
+        }
+
+        [Test]
+        public void FiftyFiftyStickCanLiftTheNoseWithoutMovingTheRearTruck()
+        {
+            Assert.That(SkaterTool.FiveOPitchForStick(Vector3.zero, Vector3.forward), Is.Zero);
+            Vector3[] headings = { Vector3.forward, Vector3.left, Vector3.right, Vector3.back };
+            foreach (Vector3 heading in headings)
+            {
+                Assert.That(SkaterTool.FiveOPitchForStick(heading, heading), Is.Zero);
+                Assert.That(SkaterTool.FiveOPitchForStick(Vector3.Cross(heading, Vector3.up), heading), Is.Zero);
+                float pitch = SkaterTool.FiveOPitchForStick(-heading, heading);
+                Assert.That(pitch, Is.GreaterThan(20f));
+                var facing = Quaternion.LookRotation(heading);
+                var tail = new Vector3(0f, -0.076f, -0.222f);
+                Vector3 pivot = SkaterTool.FiveOTailPivot(heading, pitch, 1f);
+                Vector3 rotated = facing * Quaternion.Euler(-pitch, 0f, 0f) * tail;
+                Assert.That(Vector3.Distance(pivot + rotated, facing * tail), Is.LessThan(0.0001f));
+            }
+        }
+
+        [Test]
+        public void RampPassthroughKeepsOpaqueStrokesInTheSameMesh()
+        {
+            var triangles = Enumerable.Range(0, 12).ToArray();
+            var marked = new System.Collections.Generic.List<BatchSubset>
+            {
+                new() { m_iTriIndex = 9, m_nTriIndex = 3 },
+                new() { m_iTriIndex = 3, m_nTriIndex = 3 },
+            };
+            var (opaque, passthrough) = SkaterTool.SplitRampIndices(triangles, marked);
+            Assert.That(opaque, Is.EqualTo(new[] { 0, 1, 2, 6, 7, 8 }));
+            Assert.That(passthrough, Is.EqualTo(new[] { 3, 4, 5, 9, 10, 11 }));
+        }
+
+        [Test]
+        public void RampPassthroughHasASerializedEditButtonAndOcclusionShaders()
+        {
+            var panel = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/TransitionSettingsPanel.prefab")
+                .GetComponent<TransitionSettingsPanel>();
+            var button = (TextActionButton)new SerializedObject(panel).FindProperty("m_PassthroughButton").objectReferenceValue;
+            Assert.That(button.m_ButtonLabel, Is.EqualTo("Passthrough"));
+            var action = new SerializedObject(button).FindProperty("m_Action.m_PersistentCalls.m_Calls").GetArrayElementAtIndex(0);
+            Assert.That(action.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo("ToggleRampPassthrough"));
+            var maskShader = Resources.Load<Shader>("SkaterAvatar/SkaterOcclusion");
+            var rampShader = Resources.Load<Shader>("SkaterAvatar/RampPassthrough");
+            Assert.That(maskShader, Is.Not.Null);
+            Assert.That(rampShader, Is.Not.Null);
+            Assert.That(ShaderUtil.ShaderHasError(maskShader), Is.False);
+            Assert.That(ShaderUtil.ShaderHasError(rampShader), Is.False);
+        }
+
+        [Test]
+        public void HeldPumpWaitsForSpeedChargeAndCooldown()
+        {
+            Assert.That(SkaterTool.ShouldAutoPump(1f, 0.14f, 0f), Is.True);
+            Assert.That(SkaterTool.ShouldAutoPump(0.1f, 0.2f, 0f), Is.False);
+            Assert.That(SkaterTool.ShouldAutoPump(1f, 0.02f, 0f), Is.False);
+            Assert.That(SkaterTool.ShouldAutoPump(1f, 0.14f, 0.2f), Is.False);
+        }
+
+        [Test]
+        public void SkaterOcclusionMaskShowsOnlyThePortionBehindAnOpaqueRamp()
+        {
+            var shader = Resources.Load<Shader>("SkaterAvatar/SkaterOcclusion");
+            var composite = Resources.Load<Shader>("SkaterAvatar/PunkSkaterSurface");
+            Assert.That(shader, Is.Not.Null);
+            Assert.That(composite, Is.Not.Null);
+            Assert.That(ShaderUtil.ShaderHasError(composite), Is.False);
+
+            var oldTarget = RenderTexture.active;
+            var target = new RenderTexture(32, 32, 24, RenderTextureFormat.ARGB32);
+            var result = new RenderTexture(32, 32, 0, RenderTextureFormat.ARGB32);
+            var pixels = new Texture2D(32, 32, TextureFormat.RGBA32, false);
+            var material = new Material(shader);
+            var overlay = new Material(composite);
+            var quad = new Mesh
+            {
+                vertices = new[] { new Vector3(-0.5f, -0.5f), new Vector3(0.5f, -0.5f),
+                    new Vector3(0.5f, 0.5f), new Vector3(-0.5f, 0.5f) },
+                triangles = new[] { 0, 1, 2, 0, 2, 3 },
+            };
+            try
+            {
+                using var commands = new UnityEngine.Rendering.CommandBuffer();
+                commands.SetRenderTarget(target);
+                commands.ClearRenderTarget(UnityEngine.Rendering.RTClearFlags.All, Color.clear);
+                var projection = Matrix4x4.Ortho(-1f, 1f, -1f, 1f, 0.1f, 8f);
+                material.EnableKeyword("SKATER_EXPLICIT_EYE");
+                commands.SetGlobalMatrix("_SkaterMaskEyeMatrix", GL.GetGPUProjectionMatrix(projection, true));
+                commands.DrawMesh(quad, Place(0f, -3f, 1.4f), material, 0, 0);
+                commands.DrawMesh(quad, Place(-0.45f, -2f, 0.78f), material, 0, 1);
+                commands.DrawMesh(quad, Place(0.34f, -4f, 0.60f), material, 0, 1);
+                commands.DrawMesh(quad, Place(-0.20f, -1f, 0.16f), material, 0, 2);
+                Graphics.ExecuteCommandBuffer(commands);
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, 32, 32), 0, 0);
+                string row = string.Concat(pixels.GetPixels().Skip(16 * 32).Take(32).Select(color => color.r > 0.5f ? '1' : '0'));
+                Assert.That(pixels.GetPixel(8, 16).r, Is.GreaterThan(0.95f), "Opaque ramp in front of rider, mask row " + row);
+                Assert.That(pixels.GetPixel(21, 16).r, Is.LessThan(0.05f), "Visible rider");
+                Assert.That(pixels.GetPixel(12, 16).r, Is.LessThan(0.05f), "Passthrough ramp in front of rider");
+                Assert.That(pixels.GetPixel(3, 16).r, Is.LessThan(0.05f), "Opaque ramp outside rider silhouette");
+
+                overlay.EnableKeyword("SKATER_XRAY");
+                overlay.SetFloat("_SkaterZTest", (float)UnityEngine.Rendering.CompareFunction.Always);
+                overlay.SetTexture("_SkaterLeftMask", target);
+                overlay.SetMatrix("_SkaterLeftMaskVP", GL.GetGPUProjectionMatrix(projection, true));
+                commands.Clear();
+                commands.SetRenderTarget(result);
+                commands.ClearRenderTarget(UnityEngine.Rendering.RTClearFlags.Color, Color.clear);
+                commands.SetViewProjectionMatrices(Matrix4x4.identity, projection);
+                commands.DrawMesh(quad, Place(0f, -3f, 1.4f), overlay);
+                Graphics.ExecuteCommandBuffer(commands);
+                RenderTexture.active = result;
+                pixels.ReadPixels(new Rect(0, 0, 32, 32), 0, 0);
+                Assert.That(pixels.GetPixel(8, 16).b, Is.GreaterThan(0.3f), "Blue X-ray overlay behind opaque ramp");
+                Assert.That(pixels.GetPixel(21, 16).a, Is.LessThan(0.05f), "Visible rider has no overlay");
+                Assert.That(pixels.GetPixel(12, 16).a, Is.LessThan(0.05f), "Passthrough hides the overlay");
+            }
+            finally
+            {
+                RenderTexture.active = oldTarget;
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(result);
+                Object.DestroyImmediate(pixels);
+                Object.DestroyImmediate(material);
+                Object.DestroyImmediate(overlay);
+                Object.DestroyImmediate(quad);
+            }
+
+            static Matrix4x4 Place(float x, float z, float width) => Matrix4x4.TRS(
+                new Vector3(x, 0f, z), Quaternion.identity, new Vector3(width, 1f, 1f));
+        }
+
+        [Test]
+        public void TileClickHasAFullLevelTransient()
+        {
+            AudioClip clip = SkaterTool.LoadSound("tile_roll_temp");
+            Assert.That(clip, Is.Not.Null);
+            Assert.That(clip.length, Is.EqualTo(0.1f).Within(0.001f));
+            var samples = new float[clip.samples * clip.channels];
+            Assert.That(clip.GetData(samples, 0), Is.True);
+            Assert.That(samples.Max(sample => Mathf.Abs(sample)), Is.GreaterThan(0.85f));
+        }
+
+        [Test]
+        public void RightStickStraightensTheSlashOrTipsItsNoseDown()
+        {
+            var straight = SkaterTool.SlashGrindRotation(Vector3.forward, Vector3.left, Vector2.up);
+            var smith = SkaterTool.SlashGrindRotation(Vector3.forward, Vector3.left, Vector2.down);
+            Assert.That(Vector3.Dot(straight * Vector3.forward, Vector3.forward), Is.GreaterThan(0.999f));
+            Assert.That((smith * Vector3.forward).y, Is.LessThan(-0.35f));
+            Assert.That(SkaterTool.SmithAmount(Vector2.left), Is.EqualTo(1f));
+        }
+
+        [Test]
+        public void HoldingTheTriggerLongerChargesAHigherOllie()
+        {
+            Assert.That(SkaterTool.OllieHeightMeters(0f), Is.GreaterThan(0f));
+            Assert.That(SkaterTool.OllieHeightMeters(0.6f), Is.GreaterThan(SkaterTool.OllieHeightMeters(0.2f)));
+            Assert.That(SkaterTool.OllieHeightMeters(0f), Is.EqualTo(0.06f).Within(0.001f));
+            Assert.That(SkaterTool.OllieHeightMeters(2f), Is.EqualTo(1.55f).Within(0.001f));
+            Assert.That(SkaterTool.OllieHeightMeters(2f), Is.EqualTo(SkaterTool.OllieHeightMeters(0.70f)));
+            Assert.That(SkaterTool.OllieChargePitch(0.6f), Is.GreaterThan(SkaterTool.OllieChargePitch(0.2f)));
+            Assert.That(SkaterTool.OllieFootOffset(0.12f, false, 1f).z, Is.LessThan(0f));
+            Assert.That(SkaterTool.OllieFootOffset(0.35f, true, 1f).z, Is.GreaterThan(0f));
+            Assert.That(SkaterTool.OllieFootOffset(0.35f, true, -1f).z, Is.LessThan(0f));
+            Assert.That(SkaterTool.OllieFootOffset(1f, true, 1f), Is.EqualTo(Vector3.zero));
+        }
+
+        [Test]
+        public void TransitionOlliesPopAwayFromTheSurfaceAndSteerFaster()
+        {
+            Vector3 normal = new Vector3(0.8f, 0.6f, 0f);
+            Vector3 downhill = Vector3.ProjectOnPlane(Vector3.right * 6f, normal);
+            Vector3 launch = SkaterTool.OllieLaunchVelocity(downhill, normal, 2f, true);
+            Assert.That(Vector3.Dot(launch, normal), Is.GreaterThan(0f));
+            Assert.That(launch.y, Is.GreaterThan(0f));
+            Assert.That(Vector3.Dot(launch, downhill), Is.GreaterThan(0f));
+            Vector3 vertical = SkaterTool.OllieLaunchVelocity(Vector3.up * 3f, Vector3.right, 2f, true);
+            Assert.That(vertical.x, Is.InRange(0f, 0.10f));
+            Assert.That(vertical.y, Is.EqualTo(5f).Within(0.001f));
+            Vector3 flat = SkaterTool.SteerOllie(Vector3.forward, Vector3.right, 1f, 1f, false, 0.02f);
+            Vector3 transition = SkaterTool.SteerOllie(Vector3.forward, Vector3.right, 1f, 1f, true, 0.02f);
+            Assert.That(Vector3.Angle(flat, Vector3.right), Is.LessThan(90f));
+            Assert.That(Vector3.Angle(transition, Vector3.right), Is.LessThan(Vector3.Angle(flat, Vector3.right)));
+            Assert.That(SkaterTool.SteerOllie(Vector3.forward, Vector3.right, 1f, 0f, true, 0.02f),
+                Is.EqualTo(Vector3.forward));
+        }
+
+        [TestCase("slow_rolling")]
+        [TestCase("wheel_spin")]
+        [TestCase("grind_steel")]
+        [TestCase("grind_pool")]
+        [TestCase("tail_scrape")]
+        [TestCase("tail_drop")]
+        [TestCase("wheel_slide1")]
+        [TestCase("wheel_slide2")]
+        [TestCase("wheel_slide3")]
+        [TestCase("tile_roll_temp")]
+        [TestCase("board_slide")]
+        [TestCase("ollie")]
+        [TestCase("ollie_land")]
+        public void SkaterSoundExportsAreAvailable(string name)
+        {
+            var clip = SkaterTool.LoadSound(name);
+            Assert.That(clip, Is.Not.Null);
+            Assert.That(clip.samples, Is.GreaterThan(0));
+        }
+
+        [Test]
+        public void TileClicksUseTheRenderedRepeatAndIgnoreUntexturedSurfaces()
+        {
+            Assert.That(SkaterTool.TileRepeatForRegion(Vector4.zero), Is.EqualTo(60));
+            Assert.That(SkaterTool.TileRepeatForRegion(new Vector4(0f, 0f, -100f, 0f)), Is.EqualTo(100));
+            Assert.That(SkaterTool.TileRepeatForRegion(new Vector4(0f, 1f, 0f, 0f)), Is.Zero);
+            Assert.That(SkaterTool.TileRepeatForRegion(new Vector4(1f, 0f, 0f, 0f)), Is.Zero);
+            Assert.That(SkaterTool.TileRepeatForRegion(new Vector4(0f, 0f, 1f, 0f)), Is.Zero);
+        }
+
+        [Test]
+        public void SkaterSpinsInThePlaneOfTheRampLip()
+        {
+            var rampUp = new Vector3(-0.8f, 0.6f, 0f);
+            var takeoff = SkaterTool.RampAirRotation(Vector3.right, rampUp, 0f);
+            var midair = SkaterTool.RampAirRotation(Vector3.right, rampUp, 90f);
+            var landing = SkaterTool.RampAirRotation(Vector3.right, rampUp, 180f);
+            Assert.That(Vector3.Dot(takeoff * Vector3.forward, Vector3.up), Is.GreaterThan(0.7f));
+            Assert.That(Vector3.Dot(midair * Vector3.up, rampUp), Is.GreaterThan(0.999f));
+            Assert.That(Vector3.Dot(landing * Vector3.forward, takeoff * Vector3.back), Is.GreaterThan(0.999f));
+        }
+
         [Test]
         public void SkaterGripReachTracksTheScaledRider()
         {
@@ -43,6 +536,7 @@ namespace TiltBrush
             yield return new EnterPlayMode();
             var previousMode = Physics.simulationMode;
             Scene skateScene = SkaterTool.CreatePhysicsScene();
+            var frictionless = new PhysicsMaterial { staticFriction = 0f, dynamicFriction = 0f, frictionCombine = PhysicsMaterialCombine.Minimum };
             try
             {
                 Physics.simulationMode = SimulationMode.Script;
@@ -54,10 +548,12 @@ namespace TiltBrush
                 floor.transform.position = Vector3.down * 0.5f;
                 var ground = floor.GetComponent<BoxCollider>();
                 ground.size = new Vector3(100f, 1f, 100f);
+                ground.sharedMaterial = frictionless;
                 var board = new GameObject("Board", typeof(SphereCollider), typeof(Rigidbody));
                 board.transform.SetParent(root.transform, false);
                 board.transform.position = Vector3.up * (0.09f * App.METERS_TO_UNITS);
                 board.GetComponent<SphereCollider>().radius = board.transform.position.y;
+                board.GetComponent<SphereCollider>().sharedMaterial = frictionless;
                 var body = board.GetComponent<Rigidbody>();
                 body.useGravity = false;
 
@@ -72,12 +568,93 @@ namespace TiltBrush
                 track.Add(ground);
                 Physics.SyncTransforms();
 
-                type.GetMethod("FixedUpdate", instance).Invoke(tool, null);
+                var step = type.GetMethod("FixedUpdate", instance);
+                for (int frame = 0; frame < 30; ++frame)
+                    step.Invoke(tool, null);
 
                 Assert.That(skateScene.GetPhysicsScene(), Is.Not.EqualTo(Physics.defaultPhysicsScene));
                 Assert.That(body.linearVelocity.z, Is.GreaterThan(0f));
                 Assert.That(body.position.z, Is.GreaterThan(0f));
                 Assert.That(Physics.simulationMode, Is.EqualTo(SimulationMode.Script));
+
+                body.linearVelocity = Vector3.back * 20f;
+                type.GetField("m_RequestedPush", instance).SetValue(tool, true);
+                for (int frame = 0; frame < 30; ++frame)
+                    step.Invoke(tool, null);
+                Assert.That(body.linearVelocity.z, Is.LessThan(-20f));
+                Assert.That((bool)type.GetField("m_PushFakie", instance).GetValue(tool), Is.True);
+
+                body.linearVelocity = Vector3.forward * 20f;
+                type.GetField("m_SlideHeld", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((bool)type.GetField("m_Sliding", instance).GetValue(tool), Is.True);
+                Assert.That(body.linearVelocity.z, Is.InRange(0f, 19.99f));
+                for (int frame = 0; frame < 120; ++frame)
+                    step.Invoke(tool, null);
+                Assert.That(Vector3.ProjectOnPlane(body.linearVelocity, Vector3.up).magnitude, Is.LessThan(0.01f));
+                type.GetField("m_SlideHeld", instance).SetValue(tool, false);
+
+                body.linearVelocity = Vector3.forward * 20f;
+                var ramps = (System.Collections.Generic.HashSet<Collider>)type.GetField("m_AirRamps", instance).GetValue(tool);
+                ramps.Add(ground);
+                type.GetField("m_RightPushHeld", instance).SetValue(tool, true);
+                type.GetField("m_RequestedPush", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_PushTime", instance).GetValue(tool), Is.Zero);
+                type.GetField("m_RightPushHeld", instance).SetValue(tool, false);
+                step.Invoke(tool, null);
+                Assert.That(body.linearVelocity.z, Is.GreaterThan(20f), "A/X should pump on transition geometry");
+                body.linearVelocity = Vector3.forward * 25f;
+                type.GetField("m_Heading", instance).SetValue(tool, Vector3.forward);
+                ramps.Clear();
+
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, true);
+                type.GetField("m_OlliePressed", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_OllieTime", instance).GetValue(tool), Is.Zero);
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, false);
+                type.GetField("m_OllieReleased", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That(body.linearVelocity.y, Is.GreaterThan(0f));
+                Assert.That(body.linearVelocity.z, Is.GreaterThan(20f));
+                type.GetField("m_DesiredTravel", instance).SetValue(tool, Vector3.right);
+                type.GetField("m_SteeringStrength", instance).SetValue(tool, 1f);
+                step.Invoke(tool, null);
+                Assert.That(((Vector3)type.GetField("m_Heading", instance).GetValue(tool)).x, Is.GreaterThan(0f));
+                type.GetField("m_DesiredTravel", instance).SetValue(tool, Vector3.zero);
+                type.GetField("m_SteeringStrength", instance).SetValue(tool, 0f);
+                type.GetMethod("ResetOllie", instance).Invoke(tool, null);
+
+                var rampObject = new GameObject("Transition", typeof(BoxCollider));
+                rampObject.transform.SetParent(root.transform, false);
+                rampObject.transform.SetPositionAndRotation(new Vector3(15f, 3f, 0f), Quaternion.Euler(0f, 0f, -34f));
+                var ramp = rampObject.GetComponent<BoxCollider>();
+                ramp.size = new Vector3(8f, 0.4f, 8f);
+                track.Add(ramp);
+                ramps.Add(ramp);
+                Physics.SyncTransforms();
+                Assert.That(ramp.Raycast(new Ray(new Vector3(15f, 10f, 0f), Vector3.down), out var rampHit, 10f), Is.True);
+                body.position = rampHit.point + Vector3.up * ((board.GetComponent<SphereCollider>().radius + 0.01f) / rampHit.normal.y);
+                body.linearVelocity = Vector3.forward * 12f;
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, true);
+                type.GetField("m_OlliePressed", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_OllieCharge", instance).GetValue(tool), Is.GreaterThan(0f));
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, false);
+                type.GetField("m_OllieReleased", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((bool)type.GetField("m_OllieFromTransition", instance).GetValue(tool), Is.True);
+                Assert.That(Vector3.Dot(body.linearVelocity, rampHit.normal), Is.GreaterThan(0f));
+                type.GetMethod("ResetOllie", instance).Invoke(tool, null);
+                body.position = rampHit.point + Vector3.up * ((board.GetComponent<SphereCollider>().radius + 0.01f) / rampHit.normal.y);
+                body.linearVelocity = Vector3.forward * 10f;
+                type.GetField("m_SlideHeld", instance).SetValue(tool, true);
+                for (int frame = 0; frame < 100; ++frame)
+                    step.Invoke(tool, null);
+                Assert.That(Vector3.ProjectOnPlane(body.linearVelocity, rampHit.normal).magnitude, Is.LessThan(0.05f));
+                type.GetField("m_SlideHeld", instance).SetValue(tool, false);
+                ramps.Clear();
+                track.Remove(ramp);
 
                 var railClass = type.GetNestedType("CopingRail", BindingFlags.NonPublic);
                 var railStart = Vector3.up * 4f;
@@ -87,17 +664,62 @@ namespace TiltBrush
                 var rails = (IList)type.GetField("m_CopingRails", instance).GetValue(tool);
                 rails.Add(rail);
                 body.position = railStart + Vector3.up * 0.25f + Vector3.forward;
-                body.linearVelocity = Vector3.forward * 20f;
-                var step = type.GetMethod("FixedUpdate", instance);
+                body.linearVelocity = Vector3.forward * 30f;
                 step.Invoke(tool, null);
-                Assert.That(body.isKinematic, Is.True, "The board should lock onto nearby coping");
+                Assert.That(body.isKinematic, Is.True, "Reaching the coping should start a grind automatically");
                 step.Invoke(tool, null);
                 Assert.That(body.position.z, Is.GreaterThan(1f));
 
                 type.GetField("m_Steering", instance).SetValue(tool, 1f);
-                step.Invoke(tool, null);
+                for (int frame = 0; frame < 6; ++frame)
+                    step.Invoke(tool, null);
                 Assert.That(body.isKinematic, Is.False, "Steering away should release the board");
                 Assert.That(body.linearVelocity.z, Is.GreaterThan(0f));
+
+                type.GetField("m_Steering", instance).SetValue(tool, 0f);
+                ((IList)type.GetField("m_RampLips", instance).GetValue(tool)).Add(rail);
+                railClass.GetField("FaceDirections").SetValue(rail, new[] { Vector3.left, Vector3.left });
+                type.GetField("m_GrindCooldown", instance).SetValue(tool, 0f);
+                type.GetField("m_RampApproachTime", instance).SetValue(tool, 0.24f);
+                type.GetField("m_RampApproachUp", instance).SetValue(tool, new Vector3(-0.8f, 0.6f, 0f));
+                type.GetField("m_RampApproachVelocity", instance).SetValue(tool, Vector3.forward * 30f);
+                body.position = railStart + Vector3.up * 0.1f + Vector3.forward * 3f;
+                body.linearVelocity = Vector3.forward * 30f;
+                step.Invoke(tool, null);
+                Assert.That(type.GetField("m_GrindMove", instance).GetValue(tool), Is.EqualTo(SkaterTool.CopingMove.SlashGrind));
+                Assert.That(body.position.x, Is.LessThan(0f));
+                type.GetField("m_FiftyFiftyRequest", instance).SetValue(tool, 0.2f);
+                step.Invoke(tool, null);
+                Assert.That(type.GetField("m_GrindMove", instance).GetValue(tool), Is.EqualTo(SkaterTool.CopingMove.FiftyFifty));
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, true);
+                type.GetField("m_OlliePressed", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_OllieCharge", instance).GetValue(tool), Is.GreaterThan(0f));
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, false);
+                type.GetField("m_OllieReleased", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That(body.isKinematic, Is.False);
+                Assert.That(body.linearVelocity.y, Is.GreaterThan(0f));
+                Assert.That(body.linearVelocity.z, Is.GreaterThan(0f));
+                type.GetMethod("ResetOllie", instance).Invoke(tool, null);
+
+                type.GetField("m_GrindCooldown", instance).SetValue(tool, 0f);
+                type.GetField("m_RampApproachTime", instance).SetValue(tool, 0.24f);
+                type.GetField("m_RampApproachUp", instance).SetValue(tool, new Vector3(-0.8f, 0.6f, 0f));
+                type.GetField("m_RampApproachVelocity", instance).SetValue(tool, new Vector3(30f, 40f, 0f));
+                body.position = railStart + Vector3.down * 2f + Vector3.forward * 3f;
+                body.linearVelocity = new Vector3(30f, 40f, 0f);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_AirTime", instance).GetValue(tool), Is.Zero);
+                body.position = railStart + Vector3.up * 0.1f + Vector3.forward * 3f;
+                body.linearVelocity = new Vector3(30f, 40f, 0f);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_AirTime", instance).GetValue(tool), Is.GreaterThan(0f));
+                Assert.That(body.isKinematic, Is.False);
+                Assert.That((float)type.GetField("m_AirGrab", instance).GetValue(tool), Is.Zero);
+                type.GetField("m_GrabTriggerHeld", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_AirGrab", instance).GetValue(tool), Is.GreaterThan(0f));
 
                 type.GetField("m_SceneScale", instance).SetValue(tool, 0.5f);
                 var controller = new GameObject("Grip controller").transform;
@@ -110,17 +732,207 @@ namespace TiltBrush
                 controller.position += new Vector3(8f, -15f, 2f);
                 type.GetMethod("Carry", instance).Invoke(tool, new object[] { controller });
                 Assert.That(Vector3.Distance(body.position, carriedPosition), Is.LessThan(0.001f));
+                controller.rotation = Quaternion.Euler(35f, 0f, 24f);
+                type.GetMethod("Carry", instance).Invoke(tool, new object[] { controller });
+                var carriedRotation = (Quaternion)type.GetField("m_CarryRotation", instance).GetValue(tool);
+                Assert.That(Vector3.Angle(carriedRotation * Vector3.up, Vector3.up), Is.GreaterThan(30f));
+                controller.rotation = Quaternion.identity;
+                type.GetMethod("Carry", instance).Invoke(tool, new object[] { controller });
                 type.GetMethod("Drop", instance).Invoke(tool, null);
                 Assert.That(body.isKinematic, Is.False);
                 Assert.That(body.detectCollisions, Is.True);
                 Assert.That(body.position.x, Is.EqualTo(carriedPosition.x).Within(0.001f));
                 Assert.That(body.position.y, Is.EqualTo(0.05f * App.METERS_TO_UNITS).Within(0.001f));
                 Assert.That(body.linearVelocity, Is.EqualTo(Vector3.zero));
+
+                var tileObject = new GameObject("Vertical tile", typeof(MeshCollider));
+                tileObject.transform.SetParent(root.transform, false);
+                var tileMesh = new Mesh
+                {
+                    vertices = new[] { new Vector3(0, 3, 0), new Vector3(0, 1.5f, 0),
+                        new Vector3(0, 3, 5), new Vector3(0, 1.5f, 5) },
+                    triangles = new[] { 0, 2, 1, 1, 2, 3 },
+                    uv = new[] { Vector2.zero, new Vector2(0, 0.05f),
+                        new Vector2(0.17f, 0), new Vector2(0.17f, 0.05f) }
+                };
+                tileMesh.SetUVs(1, new Vector4[4]);
+                var tileCollider = tileObject.GetComponent<MeshCollider>();
+                tileCollider.sharedMesh = tileMesh;
+                type.GetMethod("RegisterTileMesh", instance).Invoke(tool, new object[] { tileCollider });
+                var tileLip = System.Activator.CreateInstance(railClass, new object[] {
+                    new[] { new Vector3(0, 3, 0), new Vector3(0, 3, 5) }
+                });
+                railClass.GetField("FaceDirections").SetValue(tileLip, new[] { Vector3.right, Vector3.right });
+                railClass.GetField("Surface").SetValue(tileLip, tileCollider);
+                ((IList)type.GetField("m_RampLips", instance).GetValue(tool)).Add(tileLip);
+                body.position = new Vector3(0.5f, 2.35f, 2f);
+                Physics.SyncTransforms();
+                type.GetMethod("UpdateTileRoll", instance).Invoke(tool, new object[] {
+                    false, default(RaycastHit), Vector3.forward * 10f, Time.fixedDeltaTime
+                });
+                Assert.That((float)type.GetField("m_TileClickCooldown", instance).GetValue(tool), Is.GreaterThan(0f),
+                    "The wall tile should trigger a click even when a downward ray misses it");
+                var vertSurface = type.GetField("m_VertDropSurface", instance);
+                vertSurface.SetValue(tool, tileCollider);
+                type.GetField("m_VertDropGrace", instance).SetValue(tool, 0.12f);
+                type.GetField("m_RideNormal", instance).SetValue(tool, Vector3.right);
+                body.position = new Vector3(0.5f, 2.35f, 5.5f);
+                var updateContact = type.GetMethod("UpdateRideContact", instance);
+                for (int frame = 0; frame < 8; ++frame)
+                    updateContact.Invoke(tool, new object[] { Time.fixedDeltaTime, default(RaycastHit) });
+                Assert.That(vertSurface.GetValue(tool), Is.Null, "Leaving the side of the wall releases the drop-in pose");
+                Assert.That(type.GetField("m_RideNormal", instance).GetValue(tool), Is.EqualTo(Vector3.up));
+                float rideMeter = (float)type.GetProperty("RideMeter", instance).GetValue(tool);
+                Vector3 landingLip = new Vector3(0f, 3f, 2f);
+                body.position = landingLip + new Vector3(0.06f, 0.11f, 0f) * rideMeter;
+                body.linearVelocity = Vector3.zero;
+                type.GetMethod("RecoverCopingLanding", instance).Invoke(tool, new object[] {
+                    landingLip, Vector3.right, Vector3.right, tileCollider
+                });
+                Assert.That(body.position.x, Is.EqualTo(0.16f * rideMeter).Within(0.001f),
+                    "A coping landing should move into the bowl at the current scene scale");
+                Assert.That(body.linearVelocity.y, Is.LessThan(-0.9f * rideMeter));
+                Object.Destroy(tileMesh);
+
+                type.GetMethod("CreateModel", instance).Invoke(tool, new object[] { board.transform });
+                Assert.That(type.GetField("m_AvatarHips", instance).GetValue(tool), Is.Not.Null);
+                var avatar = board.transform.Find("Skater and board/Punk skater");
+                Assert.That(avatar, Is.Not.Null);
+                Assert.That(avatar.GetComponentsInChildren<SkinnedMeshRenderer>(), Is.Not.Empty);
+                var skateboard = board.transform.Find("Skater and board/Skateboard");
+                Assert.That(skateboard, Is.Not.Null);
+                var riderRenderers = (ICollection)type.GetField("m_XRayRider", instance).GetValue(tool);
+                Assert.That(riderRenderers.Count, Is.GreaterThan(0));
+                var overlay = avatar.GetComponentsInChildren<SkinnedMeshRenderer>()
+                    .First(renderer => renderer.name == "Skater X-ray");
+                Assert.That(overlay.enabled, Is.False);
+                Assert.That(overlay.sharedMaterial.IsKeywordEnabled("SKATER_XRAY"), Is.True);
+                var wheels = skateboard.GetComponentsInChildren<MeshFilter>()
+                    .Where(filter => filter.name.StartsWith("Wheel_")).ToArray();
+                Assert.That(wheels, Has.Length.EqualTo(4));
+                foreach (var wheel in wheels)
+                {
+                    Assert.That(wheel.sharedMesh.colors32.Distinct().Count(), Is.GreaterThanOrEqualTo(2));
+                    Assert.That(skateboard.parent.InverseTransformPoint(wheel.transform.position).y,
+                        Is.EqualTo(-0.063f).Within(0.003f));
+                }
+                var skeleton = board.transform.Find("Skater and board/Skater skeleton overlay");
+                Assert.That(skeleton, Is.Not.Null);
+                Assert.That(skeleton.GetComponent<MeshRenderer>().enabled, Is.False);
+                var hudButtons = type.GetMethod("UpdateSkaterHudButtons", instance);
+                hudButtons.Invoke(tool, new object[] { false, true, 1f });
+                hudButtons.Invoke(tool, new object[] { true, true, 1.08f });
+                hudButtons.Invoke(tool, new object[] { false, false, 1.3f });
+                Assert.That((bool)type.GetField("m_ShowTimingHud", instance).GetValue(tool), Is.False);
+                Assert.That((bool)type.GetField("m_ShowSkeleton", instance).GetValue(tool), Is.False);
+                type.GetField("m_ShowSkeleton", instance).SetValue(tool, true);
+                type.GetMethod("UpdateSkeletonOverlay", instance).Invoke(tool, null);
+                Assert.That(skeleton.GetComponent<MeshFilter>().sharedMesh.vertexCount, Is.GreaterThan(60));
+
+                var model = skateboard.parent;
+                var bones = avatar.GetComponentsInChildren<Transform>();
+                var rightFoot = bones.First(bone => bone.name.EndsWith("RightFoot"));
+                var leftFoot = bones.First(bone => bone.name.EndsWith("LeftFoot"));
+                type.GetField("m_PushFakie", instance).SetValue(tool, false);
+                type.GetField("m_PushTravelHeading", instance).SetValue(tool, model.forward);
+                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.49f });
+                Assert.That(model.InverseTransformPoint(rightFoot.position).z, Is.GreaterThan(0.24f));
+                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.67f });
+                Assert.That(model.InverseTransformPoint(rightFoot.position).z, Is.GreaterThan(0.13f));
+                type.GetField("m_PushFakie", instance).SetValue(tool, true);
+                type.GetField("m_PushTravelHeading", instance).SetValue(tool, -model.forward);
+                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.49f });
+                Assert.That(model.InverseTransformPoint(leftFoot.position).z, Is.LessThan(-0.24f));
+                type.GetMethod("PoseRider", instance).Invoke(tool, new object[] { 0.67f });
+                Assert.That(model.InverseTransformPoint(leftFoot.position).z, Is.LessThan(-0.13f));
+
+                body.constraints = RigidbodyConstraints.FreezeRotation;
+                board.GetComponent<SphereCollider>().radius = 0.045f * App.METERS_TO_UNITS;
+                type.GetMethod("CreateRiderCollision", instance).Invoke(tool, new object[] { board.transform });
+                var overhead = new GameObject("Low deck lip", typeof(BoxCollider));
+                overhead.transform.SetParent(root.transform, false);
+                overhead.transform.position = new Vector3(0f, 2.6f, 24f);
+                var beam = overhead.GetComponent<BoxCollider>();
+                beam.size = new Vector3(8f, 1f, 1f);
+                track.Add(beam);
+                Physics.SyncTransforms();
+                var occluded = type.GetMethod("HasTrackBetween", instance);
+                Assert.That((bool)occluded.Invoke(tool, new object[] {
+                    new Vector3(0f, 2.6f, 22f), new Vector3(0f, 2.6f, 26f)
+                }), Is.True);
+                Assert.That((bool)occluded.Invoke(tool, new object[] {
+                    new Vector3(0f, 2.6f, 22f), new Vector3(0f, 2.6f, 23f)
+                }), Is.False);
+                body.position = new Vector3(0f, 0.47f, 20f);
+                body.linearVelocity = Vector3.forward * 18f;
+                Physics.SyncTransforms();
+                Assert.That((bool)type.GetMethod("HasRiderClearance", instance).Invoke(tool,
+                    new object[] { new Vector3(0f, 0.47f, 24f), Quaternion.identity }), Is.False);
+                for (int frame = 0; frame < 20; ++frame)
+                    step.Invoke(tool, null);
+                Assert.That(body.position.z, Is.LessThan(23.2f), "The torso should hit the beam before the board enters beneath it");
+
+                var deckObject = new GameObject("Deck surface", typeof(MeshCollider));
+                deckObject.transform.SetParent(root.transform, false);
+                var deckMesh = new Mesh
+                {
+                    vertices = new[] { new Vector3(20.35f, 3f, 30f), new Vector3(25f, 3f, 30f),
+                        new Vector3(20.35f, 3f, 40f), new Vector3(25f, 3f, 40f) },
+                    triangles = new[] { 0, 2, 1, 1, 2, 3 }
+                };
+                var deckTag = new Vector4(1f, 0f, 0f, 0f);
+                deckMesh.SetUVs(1, new[] { deckTag, deckTag, deckTag, deckTag });
+                var deck = deckObject.GetComponent<MeshCollider>();
+                deck.sharedMesh = deckMesh;
+                track.Add(deck);
+                ramps.Add(deck);
+                var deckRim = System.Activator.CreateInstance(railClass, new object[] {
+                    new[] { new Vector3(20f, 3f, 30f), new Vector3(20f, 3f, 40f) }
+                });
+                railClass.GetField("Surface").SetValue(deckRim, deck);
+                railClass.GetField("HasDeck").SetValue(deckRim, true);
+                railClass.GetField("FaceDirections").SetValue(deckRim, new[] { Vector3.left, Vector3.left });
+                ((IList)type.GetField("m_RampLips", instance).GetValue(tool)).Add(deckRim);
+                rails.Add(deckRim);
+                type.GetField("m_RampApproachSurface", instance).SetValue(tool, deck);
+                type.GetField("m_RampApproachTime", instance).SetValue(tool, 0.25f);
+                type.GetField("m_RampApproachUp", instance).SetValue(tool, new Vector3(-0.8f, 0.6f, 0f));
+                type.GetField("m_SteeringStrength", instance).SetValue(tool, 1f);
+                type.GetField("m_DesiredTravel", instance).SetValue(tool, Vector3.right);
+                type.GetField("m_Heading", instance).SetValue(tool, Vector3.right);
+                type.GetField("m_RidingFakie", instance).SetValue(tool, false);
+                body.position = new Vector3(19.75f, 3.3f, 34f);
+                body.linearVelocity = new Vector3(14f, 3f, 0f);
+                Physics.SyncTransforms();
+                Assert.That((bool)type.GetMethod("TryRideOntoDeck", instance).Invoke(tool,
+                    new object[] { body.linearVelocity, Time.fixedDeltaTime }), Is.True);
+                for (int frame = 0; frame < 9; ++frame)
+                    step.Invoke(tool, null);
+                Assert.That(body.isKinematic, Is.False);
+                Assert.That(body.position.x, Is.GreaterThan(20.7f));
+                type.GetField("m_RequestedPush", instance).SetValue(tool, true);
+                step.Invoke(tool, null);
+                Assert.That((float)type.GetField("m_PushTime", instance).GetValue(tool), Is.GreaterThan(0f));
+                type.GetField("m_GrindCooldown", instance).SetValue(tool, 0f);
+                body.position = new Vector3(20.45f, 3.46f, 34f);
+                body.linearVelocity = new Vector3(-2.5f, 0f, 11f);
+                Assert.That((bool)type.GetMethod("TryRollOntoCoping", instance).Invoke(tool,
+                    new object[] { deck, body.linearVelocity, Time.fixedDeltaTime }), Is.True);
+                Assert.That(body.isKinematic, Is.True);
+                Assert.That(type.GetField("m_GrindMove", instance).GetValue(tool), Is.EqualTo(SkaterTool.CopingMove.FiftyFifty));
+                Assert.That(type.GetField("m_GrindRollOn", instance).GetValue(tool), Is.EqualTo(true));
+                Vector3 rollOnStart = (Vector3)type.GetField("m_RollOnStart", instance).GetValue(tool);
+                Vector3 rollOnRailStart = (Vector3)type.GetField("m_RollOnRailStart", instance).GetValue(tool);
+                var entry = type.GetMethod("RollOnGrindPosition", instance);
+                var entryStart = (Vector3)entry.Invoke(tool, new object[] { rollOnRailStart });
+                Assert.That(Vector3.Distance(entryStart, rollOnStart), Is.LessThan(0.001f));
+                Object.Destroy(deckMesh);
             }
             finally
             {
                 Physics.simulationMode = previousMode;
                 SceneManager.UnloadSceneAsync(skateScene);
+                Object.Destroy(frictionless);
             }
             yield return new ExitPlayMode();
         }
@@ -321,6 +1133,8 @@ namespace TiltBrush
                 Assert.That(text.text, Is.EqualTo("GPU 12.5 ms\nGPU margin ~-1.4 ms"));
                 timing.UpdateReadout(2.5f, 0f, float.NaN);
                 Assert.That(text.text, Is.EqualTo("CPU 2.5 ms\nHeadroom unavailable"));
+                timing.UpdateReadout(2.5f, float.NaN, 72, 70);
+                Assert.That(text.text, Does.StartWith("70 FPS\n"));
                 timing.UpdateReadout(0f, float.NaN, 72f);
                 Assert.That(text.text, Is.EqualTo("Frame timing unavailable"));
             }
@@ -404,7 +1218,7 @@ namespace TiltBrush
             {
                 "SplineEditMoveRotate", "SplineEditAppend", "SplineEditInsert", "SplineEditDelete",
                 "SplineEditDeckDepth", "SplineEditLoopOpen", "SplineEditNewSpline", "SplineEditSelectCurve",
-                "ControllerPadSplineCreate"
+                "ControllerPadSplineCreate", "Cut Ramp", "Join Ramps"
             };
             Assert.That(actions.arraySize, Is.EqualTo(icons.Length));
             for (int i = 0; i < icons.Length; ++i)
@@ -412,7 +1226,13 @@ namespace TiltBrush
                 var button = actions.GetArrayElementAtIndex(i).objectReferenceValue;
                 Assert.That(button, Is.TypeOf<ActionButton>(), icons[i]);
                 var fields = new SerializedObject(button);
-                var texture = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{icons[i]}.png");
+                var iconPath = icons[i] switch
+                {
+                    "Cut Ramp" => "Assets/Resources/Brushes/Basic/Spikes/buttonimage.png",
+                    "Join Ramps" => "Assets/Resources/Icons/JoinStrokes.png",
+                    _ => $"Assets/Textures/{icons[i]}.png",
+                };
+                var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(iconPath);
                 Assert.That(texture, Is.Not.Null);
                 Assert.That(fields.FindProperty("m_ButtonTexture").objectReferenceValue, Is.EqualTo(texture));
                 Assert.That(fields.FindProperty("m_DescriptionText").stringValue, Is.Not.Empty);

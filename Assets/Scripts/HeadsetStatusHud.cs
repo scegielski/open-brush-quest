@@ -9,24 +9,26 @@ using Object = UnityEngine.Object;
 
 namespace TiltBrush
 {
-    internal sealed class RoomCaptureHud : IDisposable
+    internal sealed class HeadsetStatusHud : IDisposable
     {
         private TextMeshPro m_Label;
         private Material m_Material;
 
-        internal RoomCaptureHud(Transform head, int layer)
+        internal TextMeshPro Label => m_Label;
+
+        internal HeadsetStatusHud(Transform head, int layer, string name, Vector3 offsetMeters)
         {
             if (head == null)
                 return;
 
-            var labelObject = new GameObject("Room Capture HUD") { layer = layer };
+            var labelObject = new GameObject(name) { layer = layer };
             m_Label = labelObject.AddComponent<TextMeshPro>();
             var rect = m_Label.rectTransform;
             rect.SetParent(head, false);
 
             // Cancel the inherited XR rig scale so the label has a consistent depth and size.
             float inverseHeadScale = 1f / head.lossyScale.x;
-            rect.localPosition = new Vector3(0f, -0.18f, 0.9f) * (App.METERS_TO_UNITS * inverseHeadScale);
+            rect.localPosition = offsetMeters * (App.METERS_TO_UNITS * inverseHeadScale);
             rect.localScale = Vector3.one * inverseHeadScale;
             rect.sizeDelta = new Vector2(5f, 1f);
 

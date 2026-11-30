@@ -84,6 +84,7 @@ namespace TiltBrush
             // In half inches: steel tube diameter, or standalone pool coping depth.
             // Zero keeps the brush's original dimensions.
             CopingDimensionMask = 0x7f << 15,
+            TransitionPassthroughInSkater = 1 << 23,
             // Zero marks a full-length piece from before the length control was introduced.
             ModularCopingLengthMask = 0x7f << 24,
         }

@@ -1,0 +1,375 @@
+// Copyright 2026 The Open Brush Authors
+// SPDX-License-Identifier: Apache-2.0
+
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace TiltBrush
+{
+    internal sealed partial class SkaterTool
+    {
+        private readonly HashSet<Collider> m_AirRamps = new();
+        private readonly List<CopingRail> m_RampLips = new();
+        private float m_RampApproachTime;
+        private Vector3 m_RampApproachUp;
+        private Collider m_RampApproachSurface;
+        private Vector3 m_RampApproachVelocity;
+        private float m_AirTime;
+        private float m_AirDuration;
+        private float m_AirCooldown;
+        private float m_AirSpinSign;
+        private Vector3 m_AirRampUp;
+        private Quaternion m_AirStartRotation;
+        private Vector3 m_AirLandingHeading;
+        private Vector3 m_AirLip;
+        private Vector3 m_AirInward;
+        private float m_AirTargetInset;
+        private float m_LandingCrouch;
+        private float m_AirIntensity;
+        private float m_AirWheelSpeed;
+        private float m_AirGrab;
+        private float m_TurnIntent;
+        private float m_TurnIntentTime;
+        private float m_KickTurnReady;
+        private float m_KickTurnTime;
+        private float m_KickTurnDegrees;
+        private const float kKickTurnDuration = 0.24f;
+
+        private static float UphillAlignment(Vector3 normal, Vector3 velocity)
+        {
+            Vector3 uphill = -Vector3.ProjectOnPlane(normal, Vector3.up).normalized;
+            return Vector3.Dot(Vector3.ProjectOnPlane(velocity, Vector3.up).normalized, uphill);
+        }
+
+        internal static bool IsClimbingRamp(Vector3 normal, Vector3 velocityInMeters) =>
+            normal.y >= -0.02f && normal.y < 0.96f && velocityInMeters.y > 0.16f &&
+            (normal.y < 0.18f || UphillAlignment(normal, velocityInMeters) > 0.05f);
+
+        internal static float AirTurnDirection(float steer, float fallback) =>
+            Mathf.Abs(steer) > 0.08f ? Mathf.Sign(steer) : fallback;
+
+        internal static float AirPoseIntensity(float heightMeters) =>
+            Mathf.SmoothStep(0.48f, 1f, Mathf.InverseLerp(0.28f, 1.35f, heightMeters));
+
+        private bool UpdateRampTricks(bool grounded, RaycastHit ground, Vector3 velocity, float dt)
+        {
+            m_LandingCrouch = Mathf.MoveTowards(m_LandingCrouch, 0f, 3.8f * dt);
+            m_TurnIntentTime = Mathf.Max(0f, m_TurnIntentTime - dt);
+            if (Mathf.Abs(m_Steering) > 0.08f && Time.frameCount - m_InputFrame <= 1)
+            {
+                m_TurnIntent = Mathf.Sign(m_Steering);
+                m_TurnIntentTime = 0.65f;
+            }
+            if (m_KickTurnTime > 0f)
+            {
+                m_KickTurnTime += dt;
+                if (m_KickTurnTime < kKickTurnDuration)
+                    return true;
+
+                m_Heading = m_AirLandingHeading;
+                if (grounded)
+                {
+                    Vector3 down = Vector3.ProjectOnPlane(Vector3.down, ground.normal).normalized;
+                    float boost = Mathf.Max(0f, 0.8f * RideMeter - Vector3.Dot(velocity, down));
+                    m_Body.AddForce(down * boost, ForceMode.VelocityChange);
+                }
+                ResetAir();
+                return false;
+            }
+            if (m_AirTime > 0f)
+            {
+                m_AirTime += dt;
+                // The first part of the ascent is the wind-up. Keep accepting steering until rotation begins.
+                if (AirProgress < 0.18f && Time.frameCount - m_InputFrame <= 1)
+                    m_AirSpinSign = AirTurnDirection(m_Steering, m_AirSpinSign);
+                bool touchedDown = grounded && velocity.y <= 0.35f * RideMeter && m_AirTime > 0.21f;
+                float grabTarget = m_GrabTriggerHeld && !touchedDown && Time.frameCount - m_InputFrame <= 1 ? 1f : 0f;
+                m_AirGrab = Mathf.MoveTowards(m_AirGrab, grabTarget, dt * 9f);
+                if (touchedDown)
+                    m_AirTime += 1.8f * dt;
+                bool clearedCoping = AirProgress >= 0.54f && (touchedDown || AirProgress >= 0.88f) &&
+                    RecoverCopingLanding(m_AirLip, m_AirInward, m_AirRampUp, m_RampApproachSurface);
+                if (clearedCoping || (touchedDown && AirProgress >= 0.84f) ||
+                    m_AirTime > m_AirDuration + 1.6f)
+                {
+                    if (grounded)
+                        PlayRideSound(m_OllieLand, 0.7f);
+                    if (!clearedCoping)
+                        m_Heading = m_AirLandingHeading;
+                    ResetAir();
+                    m_LandingCrouch = 0.42f;
+                    m_GrindCooldown = 0.24f;
+                    return false;
+                }
+                if (!touchedDown)
+                    HoldAirNearLip();
+                return true;
+            }
+
+            if (m_AirCooldown > 0f || m_OllieCharge > 0f)
+                return false;
+
+            bool onRamp = grounded && m_AirRamps.Contains(ground.collider) && !IsDeckContact(ground.normal, ground.textureCoord2.x);
+            Vector3 speed = velocity / RideMeter;
+            m_KickTurnReady = Mathf.Max(0f, m_KickTurnReady - dt);
+            m_RampApproachTime = Mathf.Max(0f, m_RampApproachTime - dt);
+            if (onRamp && IsClimbingRamp(ground.normal, speed))
+            {
+                bool changedSurface = ground.collider != m_RampApproachSurface || m_RampApproachTime <= 0f;
+                m_RampApproachTime = 0.47f;
+                m_RampApproachUp = ground.normal;
+                m_RampApproachSurface = ground.collider;
+                if (changedSurface || Vector3.ProjectOnPlane(speed, Vector3.up).sqrMagnitude >= 0.09f)
+                {
+                    m_RampApproachVelocity = velocity;
+                    m_KickTurnReady = UphillAlignment(ground.normal, speed) > 0.707107f ? 0.47f : 0f;
+                }
+            }
+            if (TryRideOntoDeck(velocity, dt))
+                return true;
+            if (m_GrindCooldown <= 0f && m_RampApproachTime > 0f && speed.y >= -0.15f &&
+                TryGetCopingContact(velocity, dt, !grounded, out var rail, out float distance, out var inward))
+            {
+                Vector3 lip = rail.Sample(distance, out var tangent);
+                var move = SelectCopingMove(m_RampApproachVelocity, tangent, speed.magnitude, m_FiftyFiftyRequest > 0f);
+                switch (move)
+                {
+                    case CopingMove.Air:
+                        BeginRampAir(velocity, dt, lip, inward);
+                        return true;
+                    case CopingMove.SlashGrind:
+                    case CopingMove.FiftyFifty:
+                    case CopingMove.Boardslide:
+                        BeginGrind(move, rail, distance, tangent, velocity, inward);
+                        return true;
+                    case CopingMove.AxleStall:
+                    case CopingMove.RockAndRoll:
+                        BeginCopingStall(move, lip, tangent, inward, rail.Surface);
+                        return true;
+                }
+            }
+
+            if (onRamp && m_KickTurnReady > 0f && ground.collider == m_RampApproachSurface &&
+                CanKickTurnBelowLip(ground.normal, speed))
+            {
+                BeginKickTurn(ground.normal, dt);
+                return true;
+            }
+            if (onRamp && CanRecoverSideways(ground.normal, m_Heading, speed))
+            {
+                Vector3 downhill = Vector3.ProjectOnPlane(ground.normal, Vector3.up).normalized;
+                m_Body.linearVelocity = velocity * 0.65f;
+                BeginKickTurn(ground.normal, dt, downhill);
+                return true;
+            }
+            if (m_GrindCooldown <= 0f && m_RampApproachTime <= 0f && velocity.y <= 0.3f * RideMeter &&
+                FindRail(m_Body.position - Vector3.up * GrindHeight, velocity, null,
+                    out var standalone, out float railDistance, out _) && standalone.FaceDirections == null)
+            {
+                Vector3 point = standalone.Sample(railDistance, out var tangent);
+                var move = SelectCopingMove(velocity, tangent, speed.magnitude, m_FiftyFiftyRequest > 0f);
+                if (move == CopingMove.AxleStall)
+                {
+                    Vector3 side = Vector3.Cross(Vector3.up, tangent).normalized;
+                    side *= Mathf.Sign(Vector3.Dot(m_Body.position - point, side));
+                    BeginCopingStall(move, point, tangent, side, standalone.Surface);
+                }
+                else
+                    BeginGrind(move == CopingMove.SlashGrind ? CopingMove.Grind : move,
+                        standalone, railDistance, tangent, velocity, Vector3.zero);
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool CanKickTurnBelowLip(Vector3 normal, Vector3 velocityInMeters) =>
+            normal.y > 0.14f && normal.y < 0.96f && velocityInMeters.y >= -1f && velocityInMeters.y <= 0.18f &&
+            velocityInMeters.sqrMagnitude <= 3.3f * 3.3f;
+
+        internal static bool CanRecoverSideways(Vector3 normal, Vector3 heading, Vector3 velocityInMeters)
+        {
+            if (normal.y > 0.88f || normal.y < -0.02f || velocityInMeters.sqrMagnitude > 1.55f * 1.55f)
+                return false;
+            Vector3 downhill = Vector3.ProjectOnPlane(Vector3.down, normal).normalized;
+            return Mathf.Abs(Vector3.Dot(RideForward(heading, normal), downhill)) < 0.46f;
+        }
+
+        private bool TryGetCopingContact(Vector3 velocity, float dt, bool leftSurface,
+            out CopingRail rail, out float distance, out Vector3 inward)
+        {
+            rail = null;
+            distance = 0f;
+            inward = Vector3.zero;
+            Vector3 forward = Vector3.ProjectOnPlane(velocity, m_RampApproachUp).normalized;
+            Vector3 center = m_Body.position + velocity * Mathf.Min(dt, 0.024f);
+            Vector3 axle = center + (m_RampApproachUp * kWheelAxleHeight - forward * kTruckAxleOffset) * RideMeter;
+            float speed = velocity.magnitude / RideMeter;
+            float reach = (leftSurface ? 0.40f : 0.24f) * RideMeter;
+            float best = reach * reach;
+            foreach (var lip in m_CopingRails)
+            {
+                if (lip.Surface != m_RampApproachSurface || lip.FaceDirections == null ||
+                    (lip.Bounds.SqrDistance(axle) > best && lip.Bounds.SqrDistance(center) > best))
+                    continue;
+                for (int i = 1; i < lip.Points.Length; ++i)
+                {
+                    Vector3 start = lip.Points[i - 1];
+                    Vector3 segment = lip.Points[i] - start;
+                    float segmentLength = segment.sqrMagnitude;
+                    if (segmentLength < 0.0001f)
+                        continue;
+                    bool air = SelectCopingMove(m_RampApproachVelocity, segment, speed, m_FiftyFiftyRequest > 0f) == CopingMove.Air;
+                    Vector3 probe = air && !leftSurface ? axle : center;
+                    float along = Mathf.Clamp01(Vector3.Dot(probe - start, segment) / segmentLength);
+                    Vector3 contact = start + segment * along;
+                    float proximity = (probe - contact).sqrMagnitude;
+                    float below = leftSurface ? 0.04f : air ? 0.16f : 0.085f;
+                    if (proximity > best || probe.y < contact.y - below * RideMeter)
+                        continue;
+
+                    best = proximity;
+                    rail = lip;
+                    distance = Mathf.Lerp(lip.Distances[i - 1], lip.Distances[i], along);
+                    inward = Vector3.ProjectOnPlane(
+                        Vector3.Lerp(lip.FaceDirections[i - 1], lip.FaceDirections[i], along), Vector3.up).normalized;
+                }
+            }
+            if (inward == Vector3.zero)
+                inward = Vector3.ProjectOnPlane(m_RampApproachUp, Vector3.up).normalized;
+            return rail != null && inward != Vector3.zero;
+        }
+
+        private void BeginRampAir(Vector3 velocity, float dt, Vector3 lipPoint, Vector3 inward)
+        {
+            Vector3 sideways = Vector3.Cross(inward, Vector3.up);
+            // The wheel tap redirects the outward travel while preserving the climb's upward momentum.
+            float riseSpeed = Mathf.Max(3.35f * RideMeter, velocity.y + 0.32f * RideMeter);
+            float alongLip = Mathf.Clamp(Vector3.Dot(velocity, sideways) * 0.30f,
+                -0.36f * RideMeter, 0.36f * RideMeter);
+            m_AirLip = lipPoint;
+            m_AirInward = inward;
+            m_AirTargetInset = Mathf.Clamp(Vector3.Dot(m_Body.position - lipPoint, inward),
+                0.055f * RideMeter, 0.13f * RideMeter);
+            m_Body.linearVelocity = Vector3.up * riseSpeed + sideways * alongLip;
+            HoldAirNearLip();
+            float gravity = Mathf.Abs(Physics.gravity.y) * RideMeter;
+            m_AirDuration = riseSpeed * 2f / gravity;
+            m_AirIntensity = AirPoseIntensity(riseSpeed * riseSpeed / (2f * gravity * RideMeter));
+            m_AirWheelSpeed = velocity.magnitude / RideMeter;
+            m_AirTime = dt;
+            m_AirSpinSign = m_TurnIntentTime > 0f ? m_TurnIntent : AirTurnDirection(m_Lean.x, -1f);
+            m_AirLandingHeading = -m_Heading;
+            m_AirRampUp = m_RampApproachUp.normalized;
+            m_AirStartRotation = RampAirRotation(m_Heading, m_AirRampUp, 0f);
+            m_PushTime = 0f;
+            PlayRideSound(m_TailScrape, 0.58f);
+            PlayRideSound(m_Ollie, 0.65f);
+        }
+
+        private bool RecoverCopingLanding(Vector3 lip, Vector3 inward, Vector3 normal, Collider surface)
+        {
+            if (surface == null || inward == Vector3.zero)
+                return false;
+
+            Vector3 position = m_Body.position;
+            Vector3 velocity = m_Body.linearVelocity;
+            float inset = Vector3.Dot(position - lip, inward) / RideMeter;
+            if (Mathf.Abs(position.y - lip.y) > 0.34f * RideMeter || inset < -0.20f || inset > 0.24f ||
+                velocity.y > 0.35f * RideMeter)
+                return false;
+
+            // Clear the rim when an air settles onto the coping instead of the riding surface.
+            Vector3 downhill = DropInForward(inward, normal);
+            float speed = 1.05f * RideMeter;
+            m_Body.position = position + inward * (Mathf.Max(0f, 0.16f - inset) * RideMeter);
+            m_Body.linearVelocity = velocity + downhill * Mathf.Max(0f, speed - Vector3.Dot(velocity, downhill));
+            m_Heading = inward;
+            m_RidingFakie = false;
+            SetDropFace(surface, normal);
+            OrientRiderCollision(Quaternion.LookRotation(downhill, normal));
+            return true;
+        }
+
+        private void HoldAirNearLip()
+        {
+            m_Body.linearVelocity = AirInsetVelocity(m_Body.linearVelocity, m_Body.position, m_AirLip,
+                m_AirInward, m_AirTargetInset, RideMeter);
+        }
+
+        private static Vector3 AirInsetVelocity(Vector3 velocity, Vector3 position, Vector3 origin, Vector3 inward,
+            float targetInset, float meter)
+        {
+            float inset = Vector3.Dot(position - origin, inward);
+            float correction = Mathf.Clamp((targetInset - inset) * 4.8f, -0.62f * meter, 0.62f * meter);
+            return velocity + inward * (correction - Vector3.Dot(velocity, inward));
+        }
+
+        private void BeginKickTurn(Vector3 rampUp, float dt, Vector3? target = null)
+        {
+            m_KickTurnTime = dt;
+            m_AirSpinSign = m_TurnIntentTime > 0f ? m_TurnIntent : -1f;
+            m_AirRampUp = rampUp;
+            m_AirStartRotation = RampAirRotation(m_Heading, rampUp, 0f);
+            m_AirLandingHeading = target ?? -m_Heading;
+            m_KickTurnDegrees = target.HasValue ? Vector3.SignedAngle(RideForward(m_Heading, rampUp),
+                RideForward(target.Value, rampUp), rampUp) : 180f * m_AirSpinSign;
+            m_PushTime = 0f;
+            PlayRideSound(m_TailScrape, 0.44f);
+        }
+
+        private Quaternion KickTurnRotation()
+        {
+            float p = Mathf.Clamp01(m_KickTurnTime / kKickTurnDuration);
+            float yaw = Mathf.SmoothStep(0f, m_KickTurnDegrees, p);
+            float raiseNose = -18f * Mathf.Sin(p * Mathf.PI);
+            return Quaternion.AngleAxis(yaw, m_AirRampUp) * m_AirStartRotation * Quaternion.Euler(raiseNose, 0f, 0f);
+        }
+
+        private float AirProgress => m_AirTime > 0f ? Mathf.Clamp01(m_AirTime / m_AirDuration) : 0f;
+
+        internal static Vector3 AirGrabTarget(float spinSign) =>
+            new(spinSign < 0f ? -0.105f : 0.105f, 0.095f - kDeckVisualHeightShift, 0.12f);
+
+        private float AirGrabWeight() => m_AirTime > 0f ? m_AirGrab * AirTuck() : 0f;
+
+        private float AirTuck()
+        {
+            if (m_AirTime <= 0f)
+                return m_LandingCrouch;
+            float p = AirProgress;
+            float grab = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.04f, 0.32f, p));
+            return grab * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.64f, 0.97f, p)));
+        }
+
+        internal static float AirSpinDegrees(float progress) =>
+            180f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.18f, 0.78f, progress));
+
+        internal static Quaternion RampAirRotation(Vector3 heading, Vector3 rampUp, float spin)
+        {
+            Vector3 uphillHeading = RideForward(heading, rampUp);
+            return Quaternion.AngleAxis(spin, rampUp) * Quaternion.LookRotation(uphillHeading, rampUp);
+        }
+
+        private Quaternion AirBoardRotation()
+        {
+            float tuck = AirTuck();
+            float rotation = AirSpinDegrees(AirProgress) * m_AirSpinSign;
+            Vector3 nearVerticalUp = Vector3.ProjectOnPlane(m_AirRampUp, Vector3.up).normalized;
+            float layback = tuck * Mathf.Lerp(0.58f, 0.94f, m_AirIntensity);
+            var pressedTilt = Quaternion.FromToRotation(m_AirRampUp,
+                Vector3.Slerp(m_AirRampUp, nearVerticalUp, layback));
+            float wheelTap = Mathf.Sin(Mathf.PI * Mathf.Clamp01(AirProgress / 0.20f));
+            return pressedTilt * Quaternion.AngleAxis(rotation, m_AirRampUp) * m_AirStartRotation *
+                Quaternion.Euler(-6f * tuck - 13f * wheelTap, 0f, (7f + 12f * m_AirIntensity) * tuck * m_AirSpinSign);
+        }
+
+        private void ResetAir()
+        {
+            m_AirTime = m_RampApproachTime = m_LandingCrouch = 0f;
+            m_KickTurnTime = m_KickTurnReady = m_AirIntensity = m_AirWheelSpeed = 0f;
+            m_AirGrab = 0f;
+            m_RampApproachSurface = null;
+            m_AirCooldown = 0.38f;
+        }
+    }
+}

@@ -28,6 +28,7 @@ namespace TiltBrush
         [SerializeField] private GameObject m_TileColorPopup;
         [SerializeField] private TextActionButton m_MaterialsButton;
         [SerializeField] private TextActionButton m_AutoOrientButton;
+        [SerializeField] private TextActionButton m_PassthroughButton;
         [SerializeField] private TextActionButton[] m_CopingOptions;
         [SerializeField] private TextActionButton[] m_TileOptions;
         [SerializeField] private TextActionButton[] m_DeckOptions;
@@ -37,7 +38,7 @@ namespace TiltBrush
         [SerializeField] private TextActionButton m_ResetSlabHeightButton;
 
         private FreePaintTool.TransitionSettings? m_DisplayedSettings;
-        private (Content Content, bool MaterialsPage, CopingKind Coping, bool Tile)? m_Layout;
+        private (Content Content, bool MaterialsPage, CopingKind Coping, bool Tile, bool Selected)? m_Layout;
         private float m_DisplayedMeasuredSize = float.NaN;
         private (int Width, int Grid, bool Selected)? m_DisplayedSlab;
         private (bool Drawing, bool Erasing, bool CanReset)? m_DisplayedSlabActions;
@@ -251,6 +252,18 @@ namespace TiltBrush
             UpdateReadouts();
         }
 
+        public void ToggleRampPassthrough()
+        {
+            var tool = ActiveTool;
+            if (tool == null || !tool.TryGetTransitionSettings(out var settings) ||
+                settings.Kind != SettingsKind.Ramp || !settings.IsSelection)
+                return;
+
+            settings.PassthroughInSkater = !settings.PassthroughInSkater;
+            tool.SetTransitionSettings(settings);
+            UpdateReadouts();
+        }
+
         public void StartSlabDraw()
         {
             RampToolsPanel.ActivateDrawingTool();
@@ -344,7 +357,7 @@ namespace TiltBrush
             if (!CanShowMaterialsPage(settings))
                 m_MaterialsPage = false;
             bool tile = HasTile(settings);
-            bool layoutChanged = ApplyLayout(content, settings.Options.Coping, tile);
+            bool layoutChanged = ApplyLayout(content, settings.Options.Coping, tile, settings.IsSelection);
 
             var previous = m_DisplayedSettings;
             if (layoutChanged || previous?.IsSelection != settings.IsSelection)
@@ -388,6 +401,8 @@ namespace TiltBrush
                     SelectOption(m_TileOptions, settings.Options.Tile ? 1 : 0);
                 if (layoutChanged || previous?.Options.Deck != settings.Options.Deck)
                     SelectOption(m_DeckOptions, settings.Options.Deck ? 1 : 0);
+                if (settings.IsSelection && (layoutChanged || previous?.PassthroughInSkater != settings.PassthroughInSkater))
+                    m_PassthroughButton.SetButtonSelected(settings.PassthroughInSkater);
                 if (layoutChanged || previous?.AutoOrient != settings.AutoOrient)
                 {
                     string autoOrientLabel = settings.AutoOrient ? "Auto Orient: On" : "Auto Orient: Off";
@@ -430,9 +445,9 @@ namespace TiltBrush
             };
         }
 
-        private bool ApplyLayout(Content content, CopingKind coping = CopingKind.None, bool tile = false)
+        private bool ApplyLayout(Content content, CopingKind coping = CopingKind.None, bool tile = false, bool selected = false)
         {
-            var layout = (content, m_MaterialsPage, coping, tile);
+            var layout = (content, m_MaterialsPage, coping, tile, selected);
             if (m_Layout == layout)
                 return false;
             m_Layout = layout;
@@ -457,9 +472,21 @@ namespace TiltBrush
             m_TileColorControls.gameObject.SetActive(tileSettings);
 
             bool hasMaterials = ramp && (coping != CopingKind.None || tile);
-            const float buttonOffset = 0.86f;
+            bool showPassthrough = mainRamp && selected;
+            bool compact = showPassthrough && hasMaterials;
+            float buttonOffset = compact ? 1.05f : 0.86f;
+            var passthroughPosition = m_PassthroughButton.transform.localPosition;
+            passthroughPosition.x = compact ? 0f : buttonOffset;
+            m_PassthroughButton.transform.localPosition = passthroughPosition;
+            m_PassthroughButton.gameObject.SetActive(showPassthrough);
+            foreach (var button in new[] { m_AutoOrientButton, m_PassthroughButton, m_MaterialsButton })
+            {
+                var scale = button.transform.localScale;
+                scale.x = compact ? 0.96f : 1.45f;
+                button.transform.localScale = scale;
+            }
             var autoOrientPosition = m_AutoOrientButton.transform.localPosition;
-            autoOrientPosition.x = hasMaterials ? -buttonOffset : 0f;
+            autoOrientPosition.x = hasMaterials || showPassthrough ? -buttonOffset : 0f;
             m_AutoOrientButton.transform.localPosition = autoOrientPosition;
             var materialsPosition = m_MaterialsButton.transform.localPosition;
             materialsPosition.x = mainRamp ? buttonOffset : 0f;

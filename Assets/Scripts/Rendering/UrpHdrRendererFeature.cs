@@ -17,7 +17,7 @@ namespace TiltBrush
             var controller = UrpPostProcessingController.Instance;
             var scene = SceneSettings.m_Instance;
             // Keep alpha during passthrough, including transitions into and out of it.
-            bool opaqueEnvironment = scene != null && scene.CurrentEnvironment != null &&
+            bool opaqueEnvironment = !SkaterTool.RampPassthroughActive && scene != null && scene.CurrentEnvironment != null &&
                 scene.GetDesiredPreset() != null && !scene.CurrentEnvironment.isPassthrough &&
                 !scene.GetDesiredPreset().isPassthrough;
             if (opaqueEnvironment && controller != null &&

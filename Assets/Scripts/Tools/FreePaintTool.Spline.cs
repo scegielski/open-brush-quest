@@ -12,7 +12,7 @@ namespace TiltBrush
     {
         internal enum SplineAction
         {
-            MoveAndRotate, Append, Insert, Delete, DeckDepth, ToggleLoop, NewSpline, SelectCurve, Draw
+            MoveAndRotate, Append, Insert, Delete, DeckDepth, ToggleLoop, NewSpline, SelectCurve, Draw, CutRamp, JoinRamps
         }
 
         internal enum TransitionSettingsKind { Ramp, SteelCoping, PoolCoping, PoolTile }
@@ -26,6 +26,7 @@ namespace TiltBrush
             internal bool MixedDeckDepth;
             internal bool IsSelection;
             internal bool AutoOrient;
+            internal bool PassthroughInSkater;
             internal TransitionBrush.SurfaceOptions Options;
             internal TransitionFinishSettings Finish;
 
@@ -100,6 +101,11 @@ namespace TiltBrush
         private bool m_SlabDraftExceedsBudget;
         private Material m_SplineMaterial;
         private Material m_SplineSelectedMaterial;
+        private Stroke m_RampJoinFirst;
+
+        private bool UsesSplinePicking => m_SplineAction is SplineAction.SelectCurve or
+            SplineAction.CutRamp or SplineAction.JoinRamps;
+
         private int m_DraggedSplineKnot = -1;
         private int m_HoveredSplineKnot = -1;
         private Vector3 m_SplineDragOffset;
@@ -213,7 +219,7 @@ namespace TiltBrush
                 return true;
 
             var worldFromCanvas = m_SplineCanvas.Pose;
-            if (m_SplineAction == SplineAction.SelectCurve)
+            if (UsesSplinePicking)
             {
                 UpdateSplineSelection();
                 return true;
@@ -1178,6 +1184,8 @@ namespace TiltBrush
             settings.Options = SplineSurfaceOptions;
             settings.Finish = TransitionBrush.ClampFinish(SplineFinish);
             settings.AutoOrient = SplineAutoOrientEnabled;
+            settings.PassthroughInSkater = m_EditableSpline != null &&
+                (m_EditableSpline.m_Flags & SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater) != 0;
             if (!settings.IsSelection)
             {
                 settings.RadiusHalfInches = TransitionBrush.RadiusHalfInches;
@@ -1253,7 +1261,8 @@ namespace TiltBrush
             bool radiusChanged = settings.RadiusHalfInches != current.RadiusHalfInches &&
                 radiusHalfInches != current.RadiusHalfInches;
             bool autoOrientChanged = settings.AutoOrient != current.AutoOrient;
-            if (!featuresChanged && !radiusChanged && !steelChanged && !finish.HasValue && !autoOrientChanged)
+            bool passthroughChanged = current.IsSelection && settings.PassthroughInSkater != current.PassthroughInSkater;
+            if (!featuresChanged && !radiusChanged && !steelChanged && !finish.HasValue && !autoOrientChanged && !passthroughChanged)
                 return;
 
             if (settings.IsSelection)
@@ -1261,7 +1270,8 @@ namespace TiltBrush
                 ChangeSelectedTransitionSettings(featuresChanged ? options : null,
                     radiusChanged ? radiusHalfInches : null, deckDepthSteps: 0,
                     steelDiameterHalfInches: steelChanged ? steelDiameter : null, finish: finish,
-                    autoOrient: autoOrientChanged ? settings.AutoOrient : null);
+                    autoOrient: autoOrientChanged ? settings.AutoOrient : null,
+                    passthroughInSkater: passthroughChanged ? settings.PassthroughInSkater : null);
                 return;
             }
 
@@ -1472,7 +1482,7 @@ namespace TiltBrush
 
         private void ChangeSelectedTransitionSettings(TransitionBrush.SurfaceOptions? options,
             int? radiusHalfInches, int deckDepthSteps, int? steelDiameterHalfInches = null,
-            TransitionFinishSettings? finish = null, bool? autoOrient = null)
+            TransitionFinishSettings? finish = null, bool? autoOrient = null, bool? passthroughInSkater = null)
         {
             RefreshEditableSpline();
             if (!m_EditingTransitionSpline || m_EditableSpline == null)
@@ -1487,6 +1497,8 @@ namespace TiltBrush
                 flags = TransitionBrush.FlagsWithSurfaceOptions(flags, options.Value);
             if (steelDiameterHalfInches.HasValue)
                 flags = TransitionBrush.FlagsWithSteelDiameter(flags, steelDiameterHalfInches.Value);
+            if (passthroughInSkater is bool passthrough)
+                SketchMemoryScript.SetFlag(ref flags, SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater, passthrough);
             if (autoOrient is bool enabled)
                 flags = enabled ? flags | SketchMemoryScript.StrokeFlags.SplineAutoOrient :
                     flags & ~SketchMemoryScript.StrokeFlags.SplineAutoOrient;
@@ -1609,7 +1621,12 @@ namespace TiltBrush
             }
 
             m_SplineSelectRay.enabled = false;
-            OpenSavedSpline(hit);
+            if (m_SplineAction == SplineAction.CutRamp)
+                CutRamp(hit, m_SplineCanvas.Pose.inverse * ray.GetPoint(depth));
+            else if (m_SplineAction == SplineAction.JoinRamps)
+                JoinRamp(hit);
+            else
+                OpenSavedSpline(hit);
         }
 
         private Stroke FindSavedSpline(Ray ray, ref float depth)
@@ -1620,12 +1637,118 @@ namespace TiltBrush
             {
                 if (!CanSelectSplineStroke(stroke))
                     continue;
+                if (m_SplineAction is SplineAction.CutRamp or SplineAction.JoinRamps &&
+                    !CanChangeRampTopology(stroke))
+                    continue;
                 var preview = stroke == m_EditableSpline && m_SavedSplinePreviewBrush != null
                     ? m_SavedSplinePreviewBrush.gameObject : null;
                 if (m_SplineStrokePicker.TryHitStroke(stroke, preview, ray, ref depth))
                     hit = stroke;
             }
             return hit;
+        }
+
+        private static bool CanChangeRampTopology(Stroke stroke) =>
+            stroke.IsGeometryEnabled && stroke.SymmetryPeerGroup == null && stroke.m_ControlPoints.Length >= 3 &&
+            TransitionBrush.IsTransition(BrushCatalog.m_Instance.GetBrush(stroke.m_BrushGuid));
+
+        private void CutRamp(Stroke stroke, Vector3 position)
+        {
+            var points = stroke.m_ControlPoints;
+            bool closed = SplineCurve.IsClosed(stroke);
+            int cut = RampSplineTopology.FindCutSample(points, position, closed);
+            if (cut < 0)
+            {
+                ShowSplineHint("Aim between the ends of the ramp");
+                return;
+            }
+
+            var replacements = closed
+                ? new[] { RampSplineTopology.BuildPiece(stroke, RampSplineTopology.OpenLoop(points, cut), false) }
+                : new[] { RampSplineTopology.BuildPiece(stroke, points[..(cut + 1)], false),
+                    RampSplineTopology.BuildPiece(stroke, points[cut..], false) };
+            ReplaceRamps(new[] { stroke }, replacements);
+        }
+
+        private void JoinRamp(Stroke stroke)
+        {
+            if (SplineCurve.IsClosed(stroke))
+            {
+                ShowSplineHint("Cut the loop open before joining it");
+                return;
+            }
+            if (m_RampJoinFirst == null || !CanChangeRampTopology(m_RampJoinFirst) ||
+                m_RampJoinFirst.Canvas != stroke.Canvas)
+            {
+                m_RampJoinFirst = stroke;
+                ShowSplineHint("Aim at the second ramp and pull the trigger");
+                InputManager.m_Instance.TriggerHaptics(InputManager.ControllerName.Brush, 0.035f);
+                return;
+            }
+
+            Stroke first = m_RampJoinFirst;
+            var points = first.m_ControlPoints;
+            bool close = first == stroke;
+            if (close)
+            {
+                const float maxGap = 0.12f * App.METERS_TO_UNITS;
+                if ((points[0].m_Pos - points[^1].m_Pos).sqrMagnitude > maxGap * maxGap)
+                {
+                    ShowSplineHint("Bring this ramp's ends together to close it");
+                    return;
+                }
+                points = (PointerManager.ControlPoint[])points.Clone();
+                points[^1] = points[0];
+            }
+            else
+            {
+                if (first.m_BrushGuid != stroke.m_BrushGuid || first.m_BrushSize != stroke.m_BrushSize ||
+                    first.m_BrushScale != stroke.m_BrushScale || first.m_Color != stroke.m_Color ||
+                    first.m_Flags != stroke.m_Flags || !first.m_TransitionFinish.Equals(stroke.m_TransitionFinish) ||
+                    first.Group != stroke.Group)
+                {
+                    ShowSplineHint("Join ramps with matching settings and group");
+                    return;
+                }
+                points = RampSplineTopology.JoinPaths(points, stroke.m_ControlPoints, out bool reversed);
+                if (reversed && SplineCurve.AutoOrients(stroke))
+                {
+                    ShowSplineHint("These ramp ends face opposite ways");
+                    return;
+                }
+            }
+
+            ReplaceRamps(close ? new[] { first } : new[] { first, stroke },
+                new[] { RampSplineTopology.BuildPiece(first, points, close) });
+        }
+
+        private void ReplaceRamps(Stroke[] originals, Stroke[] replacements)
+        {
+            int created = 0;
+            foreach (var replacement in replacements)
+            {
+                replacement.Recreate();
+                if (replacement.m_Type == Stroke.Type.NotCreated)
+                {
+                    for (int i = 0; i < created; ++i)
+                        replacements[i].DestroyStroke();
+                    ShowSplineHint("Ramp is too short at the cut or join");
+                    return;
+                }
+                ++created;
+            }
+
+            var command = new BaseCommand();
+            foreach (var replacement in replacements)
+            {
+                m_SplineMemory.MemoryListAdd(replacement);
+                new BrushStrokeCommand(replacement, parent: command);
+            }
+            foreach (var original in originals)
+                new DeleteStrokeCommand(original, parent: command);
+            m_SplineMemory.PerformAndRecordCommand(command);
+            m_RampJoinFirst = null;
+            OpenSavedSpline(replacements[0]);
         }
 
         private static float SplinePickRadius(Stroke stroke, BrushDescriptor brush, float tolerance)
@@ -2190,7 +2313,7 @@ namespace TiltBrush
                 SplineAction.DeckDepth => m_SplineKnots.Count > 0 && SplineHasDeck,
                 SplineAction.ToggleLoop => m_SplineClosed || m_SplineKnots.Count >= 3,
                 SplineAction.NewSpline => true,
-                SplineAction.SelectCurve => true,
+                SplineAction.SelectCurve or SplineAction.CutRamp or SplineAction.JoinRamps => true,
                 _ => false,
             };
         }
@@ -2210,11 +2333,12 @@ namespace TiltBrush
                 TryFinishSplineAndStartAnother(keepTransitionSettings: true, nextAction: SplineAction.Draw);
                 return;
             }
-            if (action is SplineAction.NewSpline or SplineAction.SelectCurve)
+            m_RampJoinFirst = null;
+            if (action is SplineAction.NewSpline or SplineAction.SelectCurve or SplineAction.CutRamp or SplineAction.JoinRamps)
             {
                 TryFinishSplineAndStartAnother(keepTransitionSettings: true,
-                    nextAction: action == SplineAction.NewSpline ? SplineAction.Draw : SplineAction.SelectCurve,
-                    completeDraftOnly: action == SplineAction.SelectCurve);
+                    nextAction: action == SplineAction.NewSpline ? SplineAction.Draw : action,
+                    completeDraftOnly: action != SplineAction.NewSpline);
                 return;
             }
 

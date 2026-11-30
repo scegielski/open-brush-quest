@@ -12,15 +12,16 @@ namespace TiltBrush
     internal sealed partial class SkaterTool : BaseTool
     {
         private const float kMeter = App.METERS_TO_UNITS;
-        private const float kPushDuration = 0.32f;
 
         private readonly List<Collider> m_Track = new();
         private float m_SceneScale = 1f;
         private float RideMeter => kMeter * m_SceneScale;
         private float WheelRadius => 0.09f * RideMeter;
         private XRNode? m_GrabHand;
+        private Transform m_GrabController;
         private Vector3 m_GrabOffset;
-        private Vector3 m_GrabHeading;
+        private Quaternion m_GrabRotationOffset;
+        private Quaternion m_CarryRotation;
         private bool m_LeftGripHeld;
         private bool m_RightGripHeld;
         private float m_FloorY;
@@ -30,8 +31,13 @@ namespace TiltBrush
         private GameObject m_Simulation;
         private Rigidbody m_Body;
         private Transform m_Model;
+        private HeadsetStatusHud m_TimingHud;
+        private bool m_ShowTimingHud = true;
+        private bool m_BothSticksHeld;
+        private float m_PendingSkeletonClick;
         private Transform m_FrontLeg;
         private Transform m_FrontShin;
+        private Transform m_FrontShoe;
         private Transform m_PushLeg;
         private Transform m_PushShin;
         private Transform m_PushShoe;
@@ -47,8 +53,8 @@ namespace TiltBrush
         private Vector2 m_LeanTarget;
         private float m_PushTime;
         private bool m_RequestedPush;
-        private bool m_LeftPushHeld;
         private bool m_RightPushHeld;
+        private bool m_GrabTriggerHeld;
         private bool m_ExitHeld;
         private int m_InputFrame = -2;
 
@@ -65,10 +71,13 @@ namespace TiltBrush
             if (!enable)
                 return;
 
-            ReadButtons(out m_LeftPushHeld, out m_RightPushHeld, out m_ExitHeld);
+            ReadButtons(out m_RightPushHeld, out m_ExitHeld, out m_GrabTriggerHeld,
+                out m_FiftyFiftyHeld, out bool leftStick, out m_SkeletonButtonHeld);
+            m_BothSticksHeld = leftStick && m_SkeletonButtonHeld;
+            m_PendingSkeletonClick = 0f;
             StartCoroutine(SpawnAfterSplineCommit());
             OutputWindowScript.m_Instance?.CreateInfoCardAtController(
-                InputManager.ControllerName.Brush, "Skater\nDrawing stick steers, other stick leans\nA or X pushes. Grip to pick up.\nY exits",
+                InputManager.ControllerName.Brush, "Skater\nLeft stick steers. Grip slides or picks up the skater.\nHold right trigger to charge an ollie and release to pop.\nHold A to push on flats and decks and pump on ramps.\nB requests a 50–50. Right stick shapes a slash. Right click toggles bones. Both clicks toggle timing. Y exits.",
                 alsoConsole: false);
         }
 
@@ -81,7 +90,16 @@ namespace TiltBrush
 
         private void OnDisable()
         {
+            RestoreRampMaterials();
             ReleaseRideEffects();
+            m_TimingHud?.Dispose();
+            m_TimingHud = null;
+            ReleaseSkaterLocator();
+            ClearCopingStall();
+            ReleaseSkaterXRay();
+            ReleaseSkaterModel();
+            ResetAir();
+            ResetOllie();
             if (m_SkateScene.IsValid() && m_SkateScene.isLoaded)
             {
                 if (m_Simulation != null)
@@ -97,22 +115,48 @@ namespace TiltBrush
             m_Track.Clear();
             m_PushTime = 0f;
             m_RequestedPush = false;
+            m_FiftyFiftyRequest = 0f;
+            m_RidingFakie = false;
+            m_FakiePose = 0f;
             m_InputFrame = -2;
             m_Lean = m_LeanTarget = Vector2.zero;
             m_Steering = 0f;
+            m_SteeringStrength = m_SlidePose = 0f;
+            m_SlideHeld = m_Sliding = false;
+            m_TurnIntent = m_TurnIntentTime = 0f;
             m_GrabHand = null;
+            m_GrabController = null;
+            m_RideSupport = m_VertDropSurface = null;
+            m_RecentDeckSurface = null;
+            m_RecentDeckTime = 0f;
+            m_DeckCopingHeard = false;
+            m_RideNormal = Vector3.up;
+            m_RideContactGrace = m_DeckTransferTime = 0f;
+            m_GrindStick = m_SlashControl = Vector2.zero;
+            m_GrindStickWorld = Vector3.zero;
             m_LeftGripHeld = m_RightGripHeld = false;
+            ResetPump();
+            m_DropInReady = false;
+            m_DropInTime = 0f;
+            m_DropInSurface = null;
         }
 
         public override void UpdateTool()
         {
             base.UpdateTool();
-            ReadButtons(out bool leftPush, out bool rightPush, out bool exit);
-            bool push = (leftPush && !m_LeftPushHeld) || (rightPush && !m_RightPushHeld);
+            ReadButtons(out bool rightPush, out bool exit, out bool trick, out bool fiftyFifty,
+                out bool leftStick, out bool rightStick);
+            bool push = rightPush && !m_RightPushHeld;
             bool exitPressed = exit && !m_ExitHeld;
-            m_LeftPushHeld = leftPush;
+            m_OlliePressed |= trick && !m_GrabTriggerHeld;
+            m_OllieReleased |= !trick && m_GrabTriggerHeld;
+            if (fiftyFifty && !m_FiftyFiftyHeld)
+                m_FiftyFiftyRequest = 0.28f;
+            m_FiftyFiftyHeld = fiftyFifty;
+            UpdateSkaterHudButtons(leftStick, rightStick, Time.unscaledTime);
             m_RightPushHeld = rightPush;
             m_ExitHeld = exit;
+            m_GrabTriggerHeld = trick;
             if (exitPressed)
             {
                 SketchControlsScript.m_Instance.RequestPanelsVisibility(true);
@@ -122,10 +166,11 @@ namespace TiltBrush
 
             m_InputFrame = Time.frameCount;
             UpdateGrab();
-            bool wandOnRight = InputManager.m_Instance.WandOnRight;
-            m_Steering = StickAxis(ReadStick(wandOnRight ? XRNode.LeftHand : XRNode.RightHand, InputManager.Brush).x);
-            Vector2 lean = ReadStick(wandOnRight ? XRNode.RightHand : XRNode.LeftHand, InputManager.Wand);
-            m_LeanTarget = new Vector2(StickAxis(lean.x), StickAxis(lean.y));
+            ReadSteering();
+            float speed = m_Body != null && !m_Body.isKinematic ? m_Body.linearVelocity.magnitude / RideMeter : 0f;
+            float turn = m_Steering;
+            float lean = Mathf.Lerp(0.38f, 1f, Mathf.InverseLerp(0.4f, 4f, speed));
+            m_LeanTarget = new Vector2(turn * lean, Mathf.Abs(turn) * (0.16f * lean));
             m_RequestedPush |= push;
         }
 
@@ -135,14 +180,45 @@ namespace TiltBrush
         private static ControllerInfo RightController =>
             InputManager.m_Instance.WandOnRight ? InputManager.Wand : InputManager.Brush;
 
-        private static void ReadButtons(out bool leftPush, out bool rightPush, out bool exit)
+        private static void ReadButtons(out bool rightPush, out bool exit, out bool trick,
+            out bool fiftyFifty, out bool leftStick, out bool rightStick)
         {
             var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
             var right = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
             // Read physical buttons independently of the selected drawing hand.
-            leftPush = IsPressed(left, CommonUsages.primaryButton) || LeftController.GetVrInput(VrInput.Button01);
             rightPush = IsPressed(right, CommonUsages.primaryButton) || RightController.GetVrInput(VrInput.Button01);
             exit = IsPressed(left, CommonUsages.secondaryButton) || LeftController.GetVrInput(VrInput.Button02);
+            fiftyFifty = IsPressed(right, CommonUsages.secondaryButton) || RightController.GetVrInput(VrInput.Button02);
+            leftStick = IsPressed(left, CommonUsages.primary2DAxisClick) || LeftController.GetVrInput(VrInput.Thumbstick);
+            rightStick = IsPressed(right, CommonUsages.primary2DAxisClick) || RightController.GetVrInput(VrInput.Thumbstick);
+            trick = IsPressed(right, CommonUsages.triggerButton) ||
+                (right.TryGetFeatureValue(CommonUsages.trigger, out float pull) && pull > 0.55f) ||
+                RightController.GetVrInput(VrInput.Trigger);
+        }
+
+        private void UpdateSkaterHudButtons(bool left, bool right, float now)
+        {
+            bool both = left && right;
+            if (both)
+            {
+                m_PendingSkeletonClick = 0f;
+                if (!m_BothSticksHeld)
+                {
+                    m_ShowTimingHud = !m_ShowTimingHud;
+                    if (m_TimingHud != null)
+                        m_TimingHud.Label.gameObject.SetActive(m_ShowTimingHud);
+                }
+            }
+            else if (right && !m_SkeletonButtonHeld)
+                m_PendingSkeletonClick = now + 0.16f;
+
+            if (m_PendingSkeletonClick > 0f && now >= m_PendingSkeletonClick)
+            {
+                m_ShowSkeleton = !m_ShowSkeleton;
+                m_PendingSkeletonClick = 0f;
+            }
+            m_BothSticksHeld = both;
+            m_SkeletonButtonHeld = right;
         }
 
         private static bool IsPressed(InputDevice device, InputFeatureUsage<bool> button) =>
@@ -171,15 +247,14 @@ namespace TiltBrush
                 Transform wand = input.GetWandControllerAttachPoint();
                 Transform leftHand = input.WandOnRight ? brush : wand;
                 Transform rightHand = input.WandOnRight ? wand : brush;
-                if (m_GrabHand == XRNode.LeftHand)
+                if (m_GrabHand.HasValue)
                 {
-                    if (leftGrip) Carry(leftHand);
-                    else Drop();
-                }
-                else if (m_GrabHand == XRNode.RightHand)
-                {
-                    if (rightGrip) Carry(rightHand);
-                    else Drop();
+                    bool held = m_GrabHand == XRNode.LeftHand ? leftGrip : rightGrip;
+                    if (!held)
+                    {
+                        Carry(m_GrabController);
+                        Drop();
+                    }
                 }
                 else if (leftGrip && !m_LeftGripHeld && CanGrab(leftHand.position))
                 {
@@ -193,6 +268,7 @@ namespace TiltBrush
 
             m_LeftGripHeld = leftGrip;
             m_RightGripHeld = rightGrip;
+            m_SlideHeld = !m_GrabHand.HasValue && !m_DropInReady && m_DropInTime <= 0f && (leftGrip || rightGrip);
         }
 
         internal static bool IsNearRider(Vector3 hand, Vector3 board, float meter)
@@ -208,10 +284,22 @@ namespace TiltBrush
 
         private void PickUp(XRNode hand, Transform controller)
         {
-            Quaternion yaw = HandYaw(controller);
-            m_GrabOffset = Quaternion.Inverse(yaw) * (m_Body.position - controller.position);
-            m_GrabHeading = Quaternion.Inverse(yaw) * m_Heading;
+            ClearCopingStall();
+            ResetAir();
+            ResetOllie();
+            ResetPump();
+            m_DeckTransferTime = m_RideContactGrace = 0f;
+            m_RideSupport = m_VertDropSurface = null;
+            m_RideNormal = Vector3.up;
+            m_DropInReady = false;
+            m_DropInTime = 0f;
+            m_DropInSurface = null;
+            Quaternion handInverse = Quaternion.Inverse(controller.rotation);
+            m_CarryRotation = m_Model != null ? m_Model.rotation : Quaternion.LookRotation(m_Heading);
+            m_GrabOffset = handInverse * (m_Body.position - controller.position);
+            m_GrabRotationOffset = handInverse * m_CarryRotation;
             m_GrabHand = hand;
+            m_GrabController = controller;
             m_GrindRail = null;
             m_GrindCooldown = 0.3f;
             m_PushTime = m_RollingSpeed = 0f;
@@ -223,22 +311,24 @@ namespace TiltBrush
 
         private void Carry(Transform controller)
         {
-            Quaternion yaw = HandYaw(controller);
-            m_Body.position = controller.position + yaw * m_GrabOffset;
-            m_Heading = yaw * m_GrabHeading;
-        }
-
-        private static Quaternion HandYaw(Transform controller)
-        {
-            Vector3 forward = Vector3.ProjectOnPlane(controller.forward, Vector3.up);
-            if (forward.sqrMagnitude < 0.02f)
-                forward = Vector3.Cross(controller.right, Vector3.up);
-            return Quaternion.LookRotation(forward, Vector3.up);
+            m_Body.position = controller.position + controller.rotation * m_GrabOffset;
+            m_CarryRotation = controller.rotation * m_GrabRotationOffset;
+            Vector3 heading = Vector3.ProjectOnPlane(m_CarryRotation * Vector3.forward, Vector3.up);
+            if (heading.sqrMagnitude >= 0.02f)
+                m_Heading = heading.normalized;
         }
 
         private void Drop()
         {
             Vector3 position = m_Body.position;
+            m_GrabHand = null;
+            m_GrabController = null;
+            if (m_Model != null)
+                m_Model.localPosition = Vector3.zero;
+            m_RidingFakie = false;
+            ResetPump();
+            if (TrySetDropIn(position))
+                return;
             const float surfacePadding = 0.01f;
             float minimumY = m_FloorY + (0.09f + surfacePadding) * RideMeter;
             Vector3 probe = position + Vector3.up * (0.35f * RideMeter);
@@ -253,7 +343,6 @@ namespace TiltBrush
             m_Body.interpolation = RigidbodyInterpolation.Interpolate;
             m_Body.linearVelocity = Vector3.zero;
             m_Body.angularVelocity = Vector3.zero;
-            m_GrabHand = null;
             m_RequestedPush = false;
             m_GrindCooldown = 0.3f;
         }
@@ -272,6 +361,11 @@ namespace TiltBrush
                 frictionCombine = PhysicsMaterialCombine.Minimum
             };
             var head = ViewpointScript.Head;
+            m_TimingHud = new HeadsetStatusHud(head, gameObject.layer, "Skater Frame Timing",
+                new Vector3(0f, 0.25f, 0.95f));
+            CarouselFrameTiming.AttachToSkaterHud(m_TimingHud.Label);
+            m_TimingHud.Label.gameObject.SetActive(m_ShowTimingHud);
+            CreateSkaterLocator(head);
             m_Heading = Vector3.ProjectOnPlane(head.forward, Vector3.up).normalized;
             if (m_Heading == Vector3.zero)
                 m_Heading = Vector3.forward;
@@ -279,6 +373,8 @@ namespace TiltBrush
             m_FloorY = App.ActiveCanvas.transform.TransformPoint(
                 0f, App.Scene.FloorHeightCanvasUnits, 0f).y;
             AddTrack(m_FloorY);
+            ApplyRampPassthrough();
+            PrepareSkaterOcclusion();
             // Spawn on the first surface within reach, using the calibrated floor as the fallback.
             m_Spawn.y = Mathf.Max(head.position.y, m_FloorY) + 0.35f * RideMeter;
             Physics.SyncTransforms();
@@ -296,6 +392,7 @@ namespace TiltBrush
             m_Body.constraints = RigidbodyConstraints.FreezeRotation;
             m_Body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             m_Body.interpolation = RigidbodyInterpolation.Interpolate;
+            CreateRiderCollision(bodyObject.transform);
             CreateModel(bodyObject.transform);
             CreateRideAudio(bodyObject);
             m_Model.rotation = Quaternion.LookRotation(m_Heading);
@@ -314,7 +411,7 @@ namespace TiltBrush
             floor.size = new Vector3(160f, 0.2f, 160f) * kMeter;
             m_Track.Add(floor);
 
-            var added = new HashSet<MeshFilter>();
+            var colliders = new Dictionary<MeshFilter, MeshCollider>();
             foreach (var canvas in App.Scene.AllCanvases)
             {
                 if (!canvas.gameObject.activeInHierarchy)
@@ -327,21 +424,31 @@ namespace TiltBrush
                         TransitionBrush.IsStandaloneSteelCoping(brush);
                     if (!TransitionBrush.IsTransition(brush) && !SlabBrush.IsSlab(brush) && !modular && !standaloneCoping)
                         continue;
-                    AddCopingRail(stroke, brush, canvas.transform, modular);
                     var source = stroke.m_BatchSubset != null
                         ? stroke.m_BatchSubset.m_ParentBatch.gameObject : stroke.m_Object;
                     if (source == null || !source.activeInHierarchy ||
-                        !source.TryGetComponent(out MeshFilter filter) || filter.sharedMesh == null ||
-                        !added.Add(filter))
+                        !source.TryGetComponent(out MeshFilter filter) || filter.sharedMesh == null)
                         continue;
 
-                    var proxy = new GameObject("Skate surface collision");
-                    proxy.transform.SetParent(m_Simulation.transform);
-                    proxy.transform.SetPositionAndRotation(filter.transform.position, filter.transform.rotation);
-                    proxy.transform.localScale = filter.transform.lossyScale;
-                    var collider = proxy.AddComponent<MeshCollider>();
-                    collider.sharedMesh = filter.sharedMesh;
-                    m_Track.Add(collider);
+                    if (!colliders.TryGetValue(filter, out var collider))
+                    {
+                        var proxy = new GameObject("Skate surface collision");
+                        proxy.transform.SetParent(m_Simulation.transform);
+                        proxy.transform.SetPositionAndRotation(filter.transform.position, filter.transform.rotation);
+                        proxy.transform.localScale = filter.transform.lossyScale;
+                        collider = proxy.AddComponent<MeshCollider>();
+                        collider.sharedMesh = filter.sharedMesh;
+                        colliders.Add(filter, collider);
+                        m_Track.Add(collider);
+                    }
+                    RememberTrackRenderer(source, stroke, TransitionBrush.IsTransition(brush));
+                    AddCopingRail(stroke, brush, canvas.transform, modular, collider);
+                    if (TransitionBrush.IsTransition(brush))
+                    {
+                        m_AirRamps.Add(collider);
+                        if (TransitionBrush.OptionsFor(brush, stroke).Tile)
+                            RegisterTileMesh(collider);
+                    }
                 }
             }
         }
@@ -368,16 +475,56 @@ namespace TiltBrush
             if (m_Body == null)
                 return;
             float dt = Time.fixedDeltaTime;
+            m_AirCooldown = Mathf.Max(0f, m_AirCooldown - dt);
+            m_FiftyFiftyRequest = Mathf.Max(0f, m_FiftyFiftyRequest - dt);
+            bool wasSliding = m_Sliding;
+            m_Sliding = false;
+            m_SlideSpeed = 0f;
+            if (m_GrabHand.HasValue || m_DropInReady || m_DropInTime > 0f || m_StallTime > 0f)
+            {
+                ResetOllie();
+                m_PumpHeld = false;
+                m_PumpCharge = 0f;
+            }
             if (m_GrabHand.HasValue)
             {
+                m_RequestedPush = false;
+                return;
+            }
+            if (m_DropInReady)
+            {
+                if (m_RequestedPush)
+                    StartDropIn();
+                m_RequestedPush = false;
+                m_SkatePhysics.Simulate(dt);
+                return;
+            }
+            if (m_DropInTime > 0f)
+            {
+                AdvanceDropIn(dt);
+                m_RequestedPush = false;
+                m_SkatePhysics.Simulate(dt);
+                return;
+            }
+            if (m_DeckTransferTime > 0f)
+            {
+                AdvanceDeckTransfer(dt);
                 m_RequestedPush = false;
                 m_SkatePhysics.Simulate(dt);
                 return;
             }
             m_GrindCooldown = Mathf.Max(0f, m_GrindCooldown - dt);
+            if (m_StallTime > 0f)
+            {
+                AdvanceCopingStall(dt);
+                m_RequestedPush = false;
+                m_SkatePhysics.Simulate(dt);
+                return;
+            }
             if (m_GrindRail != null)
             {
-                AdvanceGrind(dt);
+                if (!TryOllieFromGrind(dt))
+                    AdvanceGrind(dt);
                 m_RequestedPush = false;
                 m_SkatePhysics.Simulate(dt);
                 return;
@@ -386,37 +533,76 @@ namespace TiltBrush
             m_Body.AddForce(Physics.gravity * RideMeter, ForceMode.Acceleration);
             if (m_Body.position.y < m_Spawn.y - 20f * RideMeter)
             {
+                ResetAir();
+                ResetOllie();
+                m_RideContactGrace = 0f;
+                m_RideSupport = m_VertDropSurface = null;
+                m_RideNormal = Vector3.up;
+                OrientRiderCollision(Quaternion.LookRotation(m_Heading, Vector3.up));
                 m_Body.position = m_Spawn;
                 m_Body.linearVelocity = Vector3.zero;
                 m_PushTime = 0f;
             }
 
             Vector3 velocity = m_Body.linearVelocity;
-            if (m_GrindCooldown <= 0f && TryStartGrind(velocity))
+            bool grounded = UpdateRideContact(dt, out var hit);
+            bool onRamp = grounded && m_AirRamps.Contains(hit.collider);
+            bool onDeck = onRamp && IsDeckContact(hit.normal, hit.textureCoord2.x);
+            bool onTransition = onRamp && !onDeck;
+            bool activeInput = Time.frameCount - m_InputFrame <= 1;
+            if (!grounded || onTransition)
+                m_PushTime = 0f;
+            if (grounded && m_VertDropSurface == null)
+                m_RidingFakie = RidingFakie(velocity, m_Heading, RideMeter, m_RidingFakie);
+            Vector3 bodyForward = m_VertDropSurface != null ? DropInForward(m_Heading, m_RideNormal)
+                : RideForward(m_Heading, m_RideNormal);
+            if (bodyForward != Vector3.zero)
+                OrientRiderCollision(Quaternion.LookRotation(bodyForward, m_RideNormal));
+            if (UpdateOllie(grounded, onTransition, hit, velocity, activeInput, dt))
             {
                 m_RequestedPush = false;
                 m_SkatePhysics.Simulate(dt);
                 return;
             }
-            bool activeInput = Time.frameCount - m_InputFrame <= 1;
-            bool grounded = TryGround(m_Body.position, 0.3f * RideMeter, out var hit) &&
-                hit.distance * hit.normal.y <= WheelRadius + 0.025f * RideMeter;
+            if (grounded && activeInput && m_AirTime <= 0f && m_KickTurnTime <= 0f &&
+                ApplyPowerslide(hit.normal, velocity, wasSliding, dt))
+            {
+                m_LastTileSurface = null;
+                m_RollingSpeed = 0f;
+                m_PumpHeld = false;
+                m_PumpCharge = m_RampApproachTime = m_KickTurnReady = 0f;
+                m_RequestedPush = false;
+                m_SkatePhysics.Simulate(dt);
+                return;
+            }
+            UpdatePump(onTransition, hit.normal, velocity, activeInput, dt);
+            if (m_AirTime <= 0f && m_KickTurnTime <= 0f)
+                UpdateTileRoll(grounded, hit, velocity, dt);
+            if (UpdateDeckCoping(onDeck, hit.collider, velocity, dt) || UpdateRampTricks(grounded, hit, velocity, dt))
+            {
+                m_RollingSpeed = 0f;
+                m_RequestedPush = false;
+                m_SkatePhysics.Simulate(dt);
+                return;
+            }
             m_RollingSpeed = grounded ? Vector3.ProjectOnPlane(velocity, hit.normal).magnitude : 0f;
             if (grounded)
             {
-                float steer = activeInput ? m_Steering : 0f;
                 float turnRate = Mathf.Lerp(160f, 85f, velocity.magnitude / (7f * RideMeter));
-                m_Heading = Quaternion.AngleAxis(steer * turnRate * dt, Vector3.up) * m_Heading;
-                Vector3 forward = Vector3.ProjectOnPlane(m_Heading, hit.normal).normalized;
-                Vector3 lateral = Vector3.Cross(hit.normal, forward);
-                m_Body.AddForce(-lateral * Vector3.Dot(velocity, lateral) * 17f, ForceMode.Acceleration);
-                m_Body.AddForce(-Vector3.ProjectOnPlane(velocity, hit.normal) * 0.23f, ForceMode.Acceleration);
-                if (activeInput && m_RequestedPush && m_PushTime <= 0f &&
-                    Vector3.Dot(velocity, forward) < 13f * RideMeter)
+                if (activeInput && m_SteeringStrength > 0f && m_VertDropSurface == null)
                 {
-                    m_Body.AddForce(forward * (1.4f * RideMeter), ForceMode.VelocityChange);
-                    m_PushTime = kPushDuration;
+                    Vector3 travelHeading = m_RidingFakie ? -m_Heading : m_Heading;
+                    float turn = Mathf.Clamp(SteeringAngle(travelHeading), -turnRate * dt, turnRate * dt) * m_SteeringStrength;
+                    m_Heading = Quaternion.AngleAxis(turn, Vector3.up) * m_Heading;
                 }
+                Vector3 forward = m_VertDropSurface != null ? DropInForward(m_Heading, hit.normal)
+                    : RideForward(m_Heading, hit.normal);
+                Vector3 tangent = Vector3.ProjectOnPlane(velocity, hit.normal);
+                Vector3 steered = RedirectRollingVelocity(tangent, forward, dt);
+                m_Body.AddForce(steered - tangent, ForceMode.VelocityChange);
+                m_Body.AddForce(-tangent * 0.065f, ForceMode.Acceleration);
+                if (!onTransition)
+                    AdvancePush(activeInput, forward, steered, dt);
             }
             m_RequestedPush = false;
 
@@ -424,20 +610,70 @@ namespace TiltBrush
             m_SkatePhysics.Simulate(dt);
         }
 
+        internal static Vector3 RedirectRollingVelocity(Vector3 velocity, Vector3 forward, float dt)
+        {
+            if (velocity.sqrMagnitude < 0.00001f || forward == Vector3.zero)
+                return velocity;
+            // Steer the existing speed around a turn without deleting the lateral component.
+            Vector3 target = Vector3.Dot(velocity, forward) >= 0f ? forward : -forward;
+            return Vector3.RotateTowards(velocity.normalized, target, 8f * dt, 0f) * velocity.magnitude;
+        }
+
+        internal static bool RidingFakie(Vector3 velocity, Vector3 heading, float meter, bool previous)
+        {
+            float forwardSpeed = Vector3.Dot(velocity, heading) / meter;
+            return Mathf.Abs(forwardSpeed) >= 0.35f ? forwardSpeed < 0f : previous;
+        }
+
         private void LateUpdate()
         {
             if (m_Model == null || m_Body == null)
                 return;
-            Vector3 up = !m_GrabHand.HasValue && TryGround(m_Body.position, 0.25f * RideMeter, out var hit)
-                ? hit.normal : Vector3.up;
-            Vector3 forward = Vector3.ProjectOnPlane(m_Heading, up).normalized;
-            if (forward != Vector3.zero)
-                m_Model.rotation = Quaternion.Slerp(m_Model.rotation, Quaternion.LookRotation(forward, up),
+            Vector3 up = m_RideNormal;
+            Vector3 forward = m_VertDropSurface != null ? DropInForward(m_Heading, up) : RideForward(m_Heading, up);
+            m_SlidePose = Mathf.MoveTowards(m_SlidePose, m_SlideSpeed > 0.08f ? 1f : 0f, 7f * Time.deltaTime);
+            if (m_GrabHand.HasValue)
+            {
+                Carry(m_GrabController);
+                m_Model.SetPositionAndRotation(m_Body.position, m_CarryRotation);
+            }
+            else if (m_AirTime > 0f)
+                m_Model.rotation = AirBoardRotation();
+            else if (m_OllieTime > 0f)
+                m_Model.rotation = OllieRotation(up);
+            else if (m_KickTurnTime > 0f)
+                m_Model.rotation = KickTurnRotation();
+            else if (m_StallTime > 0f)
+                m_Model.rotation = StallRotation();
+            else if (m_GrindRail != null && m_Heading != Vector3.zero)
+                m_Model.rotation = GrindRotation();
+            else if (m_DropInReady)
+                m_Model.rotation = DropInPerchRotation();
+            else if (m_DropInTime > 0f)
+                m_Model.rotation = DropInRotation();
+            else if (m_DeckTransferTime > 0f)
+                m_Model.rotation = DeckTransferRotation();
+            else if (forward != Vector3.zero)
+            {
+                float bank = RollingBoardBank(m_Lean.x, m_RollingSpeed / RideMeter, m_RidingFakie) * (1f - m_SlidePose);
+                m_Model.rotation = Quaternion.Slerp(m_Model.rotation,
+                    Quaternion.AngleAxis(74f * m_SlidePose * m_SlideSign, up) *
+                    Quaternion.LookRotation(forward, up) * Quaternion.AngleAxis(bank, Vector3.forward),
                     1f - Mathf.Exp(-18f * Time.deltaTime));
-            m_PushTime = Mathf.Max(0f, m_PushTime - Time.deltaTime);
-            float stride = Mathf.Sin(Mathf.PI * m_PushTime / kPushDuration);
+            }
+            float pushProgress = m_PushTime > 0f ? 1f - m_PushTime / kPushDuration : 0f;
+            bool pushing = m_PushTime > 0f;
+            bool poseFakie = pushing ? m_PushFakie : m_RidingFakie;
+            m_FakiePose = Mathf.MoveTowards(m_FakiePose, poseFakie ? 1f : 0f,
+                (pushing ? 12f : 5f) * Time.deltaTime);
             m_Lean = Vector2.Lerp(m_Lean, m_LeanTarget, 1f - Mathf.Exp(-10f * Time.deltaTime));
-            PoseRider(stride);
+            m_PumpPose = Mathf.MoveTowards(m_PumpPose, m_PumpHeld ? 1f : 0f,
+                (m_PumpHeld ? 6f : 9f) * Time.deltaTime);
+            PoseRider(pushProgress);
+            UpdateWheelSpin();
+            UpdateSkeletonOverlay();
+            UpdateSkaterXRay();
+            UpdateSkaterLocator();
             UpdateRideAudio();
         }
 
@@ -447,36 +683,34 @@ namespace TiltBrush
             m_Model.SetParent(parent, false);
             m_Model.localScale = Vector3.one * RideMeter;
             Color grip = new(0.12f, 0.15f, 0.2f);
-            Color deck = new(0.98f, 0.62f, 0.16f);
             Color pants = new(0.17f, 0.22f, 0.28f);
             Color shirt = new(0.10f, 0.14f, 0.24f);
             Color skin = new(0.89f, 0.64f, 0.46f);
-            Shape("Deck", PrimitiveType.Cube, new Vector3(0, 0.06f, 0), new Vector3(0.23f, 0.035f, 0.79f), deck);
-            Shape("Grip tape", PrimitiveType.Cube, new Vector3(0, 0.081f, 0), new Vector3(0.22f, 0.008f, 0.77f), grip);
-            foreach (float axle in new[] { -0.25f, 0.25f })
-            {
-                Shape("Truck", PrimitiveType.Cube, new Vector3(0, -0.02f, axle), new Vector3(0.22f, 0.035f, 0.035f), pants);
-                foreach (float side in new[] { -0.115f, 0.115f })
-                    Shape("Wheel", PrimitiveType.Cylinder, new Vector3(side, -0.04f, axle),
-                        new Vector3(0.10f, 0.017f, 0.10f), Color.white).localRotation = Quaternion.Euler(0, 0, 90f);
-            }
+            CreateSkateboard(grip);
+            int boardParts = m_Model.childCount;
             m_Pelvis = Shape("Pelvis", PrimitiveType.Sphere, Vector3.zero,
                 new Vector3(0.26f, 0.24f, 0.38f), pants);
             m_Chest = new GameObject("Upper body").transform;
             m_Chest.SetParent(m_Model, false);
             UpperBodyShape("Hoodie", PrimitiveType.Capsule, Vector3.up * 0.23f,
                 new Vector3(0.29f, 0.25f, 0.42f), shirt);
+            UpperBodyShape("Hoodie pocket", PrimitiveType.Sphere, new Vector3(0.118f, 0.14f, 0f),
+                new Vector3(0.08f, 0.15f, 0.22f), new Color(0.14f, 0.19f, 0.30f));
             UpperBodyShape("Hood", PrimitiveType.Sphere, new Vector3(0, 0.64f, 0.04f),
                 new Vector3(0.27f, 0.31f, 0.28f), shirt);
             UpperBodyShape("Face", PrimitiveType.Sphere, new Vector3(0, 0.62f, 0.14f),
                 new Vector3(0.17f, 0.22f, 0.14f), skin);
+            UpperBodyShape("Hair under hood", PrimitiveType.Sphere, new Vector3(0, 0.70f, 0.15f),
+                new Vector3(0.17f, 0.075f, 0.12f), grip);
             m_FrontArm = CreateArm("Front", shirt, skin);
             m_BackArm = CreateArm("Back", shirt, skin);
 
             var shoeSize = new Vector3(0.16f, 0.055f, 0.11f);
-            Shape("Front shoe", PrimitiveType.Cube, new Vector3(-0.04f, 0.105f, 0.22f), shoeSize, grip);
-            Shape("Front sole", PrimitiveType.Cube, new Vector3(-0.04f, 0.084f, 0.22f),
-                new Vector3(0.17f, 0.014f, 0.12f), Color.white);
+            m_FrontShoe = Shape("Front shoe", PrimitiveType.Cube, kFrontFoot, shoeSize, grip);
+            var frontSole = Shape("Front sole", PrimitiveType.Cube, Vector3.zero, Vector3.one, Color.white);
+            frontSole.SetParent(m_FrontShoe, false);
+            frontSole.localPosition = Vector3.down * 0.38f;
+            frontSole.localScale = new Vector3(1.06f, 0.25f, 1.08f);
             m_PushShoe = Shape("Push shoe", PrimitiveType.Cube, Vector3.zero, shoeSize, grip);
             var sole = Shape("Push sole", PrimitiveType.Cube, Vector3.zero, Vector3.one, Color.white);
             sole.SetParent(m_PushShoe, false);
@@ -486,6 +720,8 @@ namespace TiltBrush
             m_FrontShin = Shape("Front shin", PrimitiveType.Capsule, Vector3.zero, Vector3.one, pants);
             m_PushLeg = Shape("Push thigh", PrimitiveType.Capsule, Vector3.zero, Vector3.one, pants);
             m_PushShin = Shape("Push shin", PrimitiveType.Capsule, Vector3.zero, Vector3.one, pants);
+            CreatePunkAvatar(boardParts);
+            CreateSkaterXRay();
             PoseRider(0f);
         }
 
@@ -499,34 +735,100 @@ namespace TiltBrush
                 Shape(side + " forearm", PrimitiveType.Capsule, Vector3.zero, Vector3.one, sleeve),
                 Shape(side + " hand", PrimitiveType.Sphere, Vector3.zero, new Vector3(0.075f, 0.13f, 0.055f), skin));
 
-        private void PoseRider(float stride)
+        private void PoseRider(float pushProgress)
         {
-            m_Pelvis.localPosition = new Vector3(0.07f + 0.13f * m_Lean.x, 0.77f - 0.08f * stride,
-                -0.04f * stride + 0.09f * m_Lean.y);
-            m_Pelvis.localRotation = Quaternion.Euler(8f * m_Lean.y, -12f * stride, -14f * m_Lean.x);
+            float tuck = Mathf.Max(AirTuck(), OllieTuck());
+            float extension = m_AirTime > 0f ? tuck * Mathf.Lerp(0.52f, 1.15f, m_AirIntensity) : 0f;
+            float pump = (m_DropInReady || m_StallTime > 0f || m_GrindRail != null ? 0.55f :
+                Mathf.Max(Mathf.Max(m_PumpPose, m_SlidePose * 0.62f),
+                    m_OllieCharge > 0f ? Mathf.Lerp(0.20f, 0.82f, m_OllieCharge / kOllieMaxCharge) : 0f)) * (1f - tuck);
+            float stride = Mathf.Sin(Mathf.PI * pushProgress) * (1f - tuck);
+            float baseCrouch = 1f - Mathf.Max(tuck, pump);
+            float stance = Mathf.Lerp(1f, -1f, m_FakiePose);
+            float pushDirection = m_PushFakie ? -1f : 1f;
+            Vector3 pushAlong = PushPoseDirection(m_PushFakie, m_Model.InverseTransformDirection(m_PushTravelHeading));
+            m_Pelvis.localPosition = new Vector3(0.07f + 0.13f * m_Lean.x,
+                0.77f - kDeckVisualHeightShift - 0.12f * baseCrouch - 0.125f * stride,
+                0.035f * stance + 0.09f * m_Lean.y);
+            float reachForward = Mathf.SmoothStep(0f, 0.12f, Mathf.InverseLerp(0f, 0.42f, pushProgress)) *
+                (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.46f, 0.70f, pushProgress)));
+            m_Pelvis.localPosition += Vector3.ProjectOnPlane(pushAlong, Vector3.up).normalized * reachForward;
+            m_Pelvis.localPosition += new Vector3(-0.10f, -0.36f, -0.04f) * tuck +
+                new Vector3(-0.04f, -0.055f, 0.16f) * extension +
+                new Vector3(0.045f, -0.29f, 0.02f) * pump;
+            m_Pelvis.localRotation = Quaternion.Euler(8f * m_Lean.y, -8f * stance - 24f * stride * pushDirection, -14f * m_Lean.x);
             m_Chest.localPosition = m_Pelvis.localPosition + Vector3.up * 0.08f;
-            m_Chest.localRotation = Quaternion.Euler(12f * stride + 22f * m_Lean.y, 25f * stride, -29f * m_Lean.x);
+            m_Chest.localRotation = Quaternion.Euler(12f * stride + 22f * m_Lean.y + 14f * tuck + 13f * extension + 14f * pump,
+                -19f * stance - 32f * stride * pushDirection + m_AirSpinSign * (34f * AirTuck() + 17f * extension),
+                -9f * baseCrouch - 29f * m_Lean.x - 16f * tuck - 24f * extension);
+            if (m_GrindRail != null && m_GrindMove == CopingMove.SlashGrind)
+            {
+                Vector3 inward = m_Model.InverseTransformDirection(m_GrindRail.Inward(m_GrindDistance));
+                Vector3 shift = Vector3.ProjectOnPlane(inward, Vector3.up).normalized;
+                Vector3 leanAxis = Vector3.Cross(Vector3.up, shift);
+                float straight = 1f - Mathf.Max(0f, m_SlashControl.y);
+                float smith = SmithAmount(m_SlashControl);
+                Vector3 weight = (shift * 0.11f - Vector3.up * 0.035f) * straight - Vector3.forward * (0.085f * smith);
+                m_Pelvis.localPosition += weight;
+                m_Chest.localPosition += weight;
+                m_Pelvis.localRotation = Quaternion.AngleAxis(9f * straight, leanAxis) * m_Pelvis.localRotation;
+                m_Chest.localRotation = Quaternion.AngleAxis(17f * straight, leanAxis) * m_Chest.localRotation;
+            }
 
             Vector3 frontHip = m_Pelvis.localPosition + m_Pelvis.localRotation * new Vector3(-0.03f, -0.04f, 0.13f);
             Vector3 pushHip = m_Pelvis.localPosition + m_Pelvis.localRotation * new Vector3(0.06f, -0.04f, -0.13f);
-            m_PushShoe.localPosition = new Vector3(0.07f + 0.18f * stride, 0.105f - 0.09f * stride, -0.22f - 0.36f * stride);
-            PoseLeg(m_FrontLeg, m_FrontShin, frontHip, new Vector3(-0.04f, 0.105f, 0.22f));
-            PoseLeg(m_PushLeg, m_PushShin, pushHip, m_PushShoe.localPosition);
+            float alignment = PushFootAlignment(pushProgress);
+            float frontAlignment = m_PushFakie ? alignment : 0f;
+            float backAlignment = m_PushFakie ? 0f : alignment;
+            Vector3 hips = m_Pelvis.localPosition;
+            m_FrontShoe.localPosition = m_PushFakie ? PushFootPosition(pushProgress, true, pushAlong, hips) : kFrontFoot;
+            m_PushShoe.localPosition = !m_PushFakie ? PushFootPosition(pushProgress, false, pushAlong, hips) : kBackFoot;
+            m_PushShoe.localPosition -= Vector3.forward * (0.15f * extension);
+            if (m_OllieTime > 0f)
+            {
+                bool noseIsFront = m_OllieDirection > 0f;
+                m_FrontShoe.localPosition += m_OlliePoseStrength * OllieFootOffset(OllieProgress, noseIsFront, m_OllieDirection);
+                m_PushShoe.localPosition += m_OlliePoseStrength * OllieFootOffset(OllieProgress, !noseIsFront, m_OllieDirection);
+            }
+            float footYaw = -28f * stance;
+            m_FrontShoe.localRotation = Quaternion.Euler(0f, Mathf.Lerp(footYaw, 90f, frontAlignment), 0f);
+            m_PushShoe.localRotation = Quaternion.Euler(0f, Mathf.Lerp(footYaw, -90f, backAlignment), 0f);
+            PoseLeg(m_FrontLeg, m_FrontShin, frontHip, m_FrontShoe.localPosition);
+            PoseLeg(m_PushLeg, m_PushShin, pushHip, m_PushShoe.localPosition, tuck * (0.64f + 0.34f * extension));
 
-            PoseArm(m_FrontArm, 1f, stride);
-            PoseArm(m_BackArm, -1f, stride);
+            PoseArm(m_FrontArm, 1f, stride, tuck, extension);
+            PoseArm(m_BackArm, -1f, stride, tuck, extension);
+            PosePunkAvatar(frontAlignment, backAlignment, stance, pushAlong, stride);
         }
 
-        private void PoseArm((Transform Upper, Transform Forearm, Transform Hand) arm, float side, float stride)
+        private void PoseArm((Transform Upper, Transform Forearm, Transform Hand) arm, float side,
+            float stride, float tuck, float extension)
         {
             Vector3 shoulder = m_Chest.localPosition + m_Chest.localRotation * new Vector3(0f, 0.38f, side * 0.17f);
-            Vector3 elbow = shoulder + new Vector3(0.10f * side, -0.20f, side * (0.13f + 0.03f * stride));
-            Vector3 wrist = elbow + new Vector3(0.09f + 0.13f * side * stride, -0.20f + 0.09f * stride,
-                side * (0.14f + 0.08f * m_Lean.x * side));
+            float balance = Mathf.Max(stride, Mathf.Max(Mathf.Abs(m_Lean.x) * 0.55f, m_SlidePose * 0.75f));
+            Vector3 elbow = shoulder + new Vector3(-0.045f, -0.20f, side * (0.065f + 0.08f * balance));
+            Vector3 wrist = elbow + new Vector3(0.13f + 0.13f * side * stride, -0.17f + 0.09f * stride,
+                side * (0.07f + 0.10f * balance));
+            bool leadingHand = side > 0f;
+            float grab = AirGrabWeight();
+            if (leadingHand)
+            {
+                Vector3 grip = AirGrabTarget(m_AirSpinSign);
+                wrist = Vector3.Lerp(wrist, grip, grab);
+                elbow = Vector3.Lerp(elbow, (shoulder + wrist) * 0.5f + new Vector3(grip.x, 0.025f, 0.13f), grab);
+            }
+            else
+            {
+                wrist += new Vector3(0.14f, 0.25f, -0.16f) * tuck;
+                elbow += new Vector3(0.07f, 0.12f, -0.09f) * tuck;
+                wrist += new Vector3(0.23f, -0.14f, -0.22f) * extension;
+                elbow += new Vector3(0.09f, -0.04f, -0.10f) * extension;
+            }
             Segment(arm.Upper, shoulder, elbow, 0.12f);
             Segment(arm.Forearm, elbow, wrist, 0.095f);
-            arm.Hand.localRotation = Quaternion.FromToRotation(Vector3.up, wrist - elbow);
-            arm.Hand.localPosition = wrist + (wrist - elbow).normalized * 0.045f;
+            arm.Hand.localRotation = Quaternion.FromToRotation(Vector3.up, wrist - elbow) *
+                Quaternion.AngleAxis(leadingHand ? 40f * m_AirSpinSign * grab : 14f * tuck, Vector3.right);
+            arm.Hand.localPosition = wrist + (wrist - elbow).normalized * (leadingHand ? 0.045f * (1f - grab) : 0.045f);
         }
 
         private Transform Shape(string label, PrimitiveType primitive, Vector3 position, Vector3 size, Color color)
@@ -547,11 +849,12 @@ namespace TiltBrush
             return part.transform;
         }
 
-        private static void PoseLeg(Transform thigh, Transform shin, Vector3 hip, Vector3 foot)
+        private static void PoseLeg(Transform thigh, Transform shin, Vector3 hip, Vector3 foot, float straighten = 0f)
         {
             Vector3 axis = foot - hip;
             Vector3 bend = Vector3.ProjectOnPlane(Vector3.right, axis).normalized;
-            float kneeOffset = Mathf.Sqrt(Mathf.Max(0f, 0.40f * 0.40f - axis.sqrMagnitude * 0.25f));
+            float kneeOffset = Mathf.Sqrt(Mathf.Max(0f, 0.40f * 0.40f - axis.sqrMagnitude * 0.25f)) *
+                Mathf.Lerp(1f, 0.23f, straighten);
             Vector3 knee = (hip + foot) * 0.5f + bend * kneeOffset;
             Segment(thigh, hip, knee, 0.145f);
             Segment(shin, knee, foot, 0.12f);

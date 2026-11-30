@@ -346,7 +346,8 @@ namespace TiltBrush
                 };
                 if (!legacy)
                 {
-                    stroke.m_Flags = TransitionBrush.FlagsWithSteelDiameter(stroke.m_Flags, 13);
+                    stroke.m_Flags = TransitionBrush.FlagsWithSteelDiameter(stroke.m_Flags |
+                        SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater, 13);
                     stroke.m_TransitionFinish = new TransitionFinishSettings
                     {
                         PoolRadiusHalfInches = 9,
@@ -483,6 +484,62 @@ namespace TiltBrush
         }
 
         [Test]
+        public void RampSplittingAndJoiningKeepsEditableSamplesAndTheSharedEnd()
+        {
+            var points = new PointerManager.ControlPoint[65];
+            for (int i = 0; i < points.Length; ++i)
+            {
+                points[i].m_Pos = new Vector3(i / 8f, 4f, 0f);
+                points[i].m_Orient = Quaternion.identity;
+                points[i].m_Pressure = i / 64f;
+            }
+            var source = new Stroke
+            {
+                m_ControlPoints = points,
+                m_ControlPointsToDrop = new bool[points.Length],
+                m_Flags = SketchMemoryScript.StrokeFlags.TransitionVariableDeck,
+                m_BrushSize = 13.7f,
+                m_TransitionFinish = new TransitionFinishSettings { TileRepeatPercent = 80 },
+            };
+
+            int cut = RampSplineTopology.FindCutSample(points, new Vector3(4f, 0f, 6f), false);
+            Assert.That(cut, Is.EqualTo(32));
+            var first = RampSplineTopology.BuildPiece(source, points[..(cut + 1)], false);
+            var second = RampSplineTopology.BuildPiece(source, points[cut..], false);
+            Assert.That(SplineCurve.IsEditable(first), Is.True);
+            Assert.That(SplineCurve.IsEditable(second), Is.True);
+            Assert.That(first.m_ControlPoints[^1].m_Pos, Is.EqualTo(second.m_ControlPoints[0].m_Pos));
+            Assert.That(first.m_SplineControlPoints[^1].scale, Is.EqualTo(second.m_SplineControlPoints[0].scale));
+            Assert.That(first.m_TransitionFinish.TileRepeatPercent, Is.EqualTo(80));
+            Assert.That(second.m_BrushSize, Is.EqualTo(source.m_BrushSize));
+            var joined = RampSplineTopology.JoinPaths(first.m_ControlPoints, second.m_ControlPoints, out bool reversed);
+            Assert.That(reversed, Is.False);
+            Assert.That(joined, Is.EqualTo(points));
+        }
+
+        [Test]
+        public void AClosedRampOpensAtThePickedStation()
+        {
+            var points = new PointerManager.ControlPoint[97];
+            for (int i = 0; i < points.Length; ++i)
+            {
+                float angle = 2 * Mathf.PI * (i % 96) / 96f;
+                points[i].m_Pos = new Vector3(Mathf.Cos(angle), 3f, Mathf.Sin(angle));
+                points[i].m_Orient = Quaternion.identity;
+            }
+            int cut = RampSplineTopology.FindCutSample(points, points[42].m_Pos, true);
+            Assert.That(cut, Is.EqualTo(42));
+            var open = RampSplineTopology.OpenLoop(points, cut);
+            Assert.That(open[0].m_Pos, Is.EqualTo(points[42].m_Pos));
+            Assert.That(open[^1].m_Pos, Is.EqualTo(open[0].m_Pos));
+            var source = new Stroke { m_ControlPoints = points, m_ControlPointsToDrop = new bool[points.Length] };
+            Assert.That(SplineCurve.IsClosed(RampSplineTopology.BuildPiece(source, open, true)), Is.True);
+            var piece = RampSplineTopology.BuildPiece(source, open, false);
+            Assert.That(SplineCurve.IsEditable(piece), Is.True);
+            Assert.That(SplineCurve.IsClosed(piece), Is.False);
+        }
+
+        [Test]
         public void SplinePanelKeepsEveryActionInThreeColumns()
         {
             var prefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SplinePanel.prefab");
@@ -502,6 +559,8 @@ namespace TiltBrush
                 (FreePaintTool.SplineAction.Delete, "Delete Point"),
                 (FreePaintTool.SplineAction.DeckDepth, "Deck Depth"),
                 (FreePaintTool.SplineAction.ToggleLoop, "Loop: Open"),
+                (FreePaintTool.SplineAction.CutRamp, "Cut Ramp"),
+                (FreePaintTool.SplineAction.JoinRamps, "Join Ramps"),
             };
             Assert.That(actions.arraySize, Is.EqualTo(grid.Length));
             for (int slot = 0; slot < grid.Length; ++slot)
@@ -513,7 +572,7 @@ namespace TiltBrush
                 Assert.That(button.gameObject.activeSelf, Is.True, label);
                 Assert.That(button.transform.IsChildOf(panel.transform), Is.True, label);
                 const float spacing = 0.63f;
-                var position = new Vector3(spacing * (slot % 3 - 1), spacing * (1 - slot / 3), -0.11f);
+                var position = new Vector3(spacing * (slot % 3 - 1), 0.78f - 0.52f * (slot / 3), -0.11f);
                 Assert.That(Vector3.Distance(button.transform.localPosition, position), Is.LessThan(0.0001f), label);
                 Assert.That(button.transform.localScale, Is.EqualTo(Vector3.one * 0.38f), label);
             }

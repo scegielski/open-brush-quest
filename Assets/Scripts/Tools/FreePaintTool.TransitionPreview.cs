@@ -79,7 +79,7 @@ namespace TiltBrush
             Vector3 drawingPoint = useKnot ? m_SplineKnots[knotIndex].translation :
                 canvasFromRoom * pointer.transform.position;
             bool hidePreview = m_ToolHidden || controls?.IsBrushPointingAtPanel() == true ||
-                (spline && m_SplineAction == SplineAction.SelectCurve);
+                (spline && UsesSplinePicking);
             Transform heightViewer = SnapSettingsPanel.ShowHeight && !hidePreview ? camera.transform : null;
             var descriptor = spline ? SplineBrush : pointer.CurrentBrush;
             if (!TransitionBrush.IsTransition(descriptor))
