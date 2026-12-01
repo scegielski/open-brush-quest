@@ -1,4 +1,4 @@
-﻿// Copyright 2022 The Tilt Brush Authors
+// Copyright 2022 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -36,13 +36,17 @@ namespace TiltBrush
         private const string kShowHeightPreference = "ShowDrawingHeight";
         private const string kShowGridPreference = "ShowFloorGrid";
         private static bool? s_ShowGrid;
+        private const string kShowConstructionPlanePreference = "ShowConstructionPlane";
+        private static bool? s_ShowConstructionPlane;
 
         [SerializeField] private TextActionButton m_CalibrationButton;
         [SerializeField] private TextMeshPro m_CalibrationHint;
-        [SerializeField] private TextMeshPro m_FloorHeightValue;
-        [SerializeField] private ActionButton[] m_FloorHeightButtons;
+        [SerializeField] private TextMeshPro m_BuildPlaneHeightValue;
+        [SerializeField] private TextActionButton m_SetBuildPlaneButton;
+        [SerializeField] private ActionButton[] m_BuildPlaneHeightButtons;
         [SerializeField] private TextActionButton m_ShowHeightButton;
         [SerializeField] private TextActionButton m_ShowGridButton;
+        [SerializeField] private TextActionButton m_ShowConstructionPlaneButton;
         [SerializeField] private TextMeshPro m_SceneScaleValue;
         [SerializeField] private ActionButton m_SceneScaleDecrease;
         [SerializeField] private ActionButton m_SceneScaleIncrease;
@@ -50,36 +54,47 @@ namespace TiltBrush
         private TextMeshPro m_CalibrationLabel;
         private TextMeshPro m_ShowHeightLabel;
         private (bool Available, bool Active)? m_CalibrationState;
-        private int? m_DisplayedFloorHeight;
-        private bool? m_FloorHeightAvailable;
+        private int? m_DisplayedBuildPlaneHeight;
+        private bool? m_BuildPlaneHeightAvailable;
+        private (bool Available, bool Active)? m_BuildPlanePlacementState;
         private bool? m_DisplayedShowHeight;
         private (int Tenths, bool Available)? m_DisplayedSceneScale;
 
         public static bool ShowHeight => PlayerPrefs.GetInt(kShowHeightPreference, 1) != 0;
         public static bool ShowGrid => s_ShowGrid ??= PlayerPrefs.GetInt(kShowGridPreference, 0) != 0;
+        internal static bool ShowConstructionPlane =>
+            s_ShowConstructionPlane ??= PlayerPrefs.GetInt(kShowConstructionPlanePreference, 0) != 0;
 
         public override void InitPanel()
         {
             base.InitPanel();
-            m_CalibrationLabel = m_CalibrationButton.GetComponentInChildren<TextMeshPro>();
-            m_ShowHeightLabel = m_ShowHeightButton.GetComponentInChildren<TextMeshPro>();
-            m_ShowGridButton.SetButtonSelected(ShowGrid);
-            UpdateCalibrationControls();
-            UpdateFloorHeight();
-            UpdateShowHeight();
-            UpdateSceneScale();
+            if (m_CalibrationButton != null)
+                m_CalibrationLabel = m_CalibrationButton.GetComponentInChildren<TextMeshPro>();
+            if (m_ShowHeightButton != null)
+                m_ShowHeightLabel = m_ShowHeightButton.GetComponentInChildren<TextMeshPro>();
+            m_ShowGridButton?.SetButtonSelected(ShowGrid);
+            UpdateConstructionPlaneToggle();
+            RefreshReadouts();
         }
 
         private void Update()
         {
             BaseUpdate();
-            if (m_CalibrationLabel == null)
-                return;
+            RefreshReadouts();
+        }
 
-            UpdateCalibrationControls();
-            UpdateFloorHeight();
-            UpdateShowHeight();
-            UpdateSceneScale();
+        private void RefreshReadouts()
+        {
+            if (m_CalibrationLabel != null)
+                UpdateCalibrationControls();
+            if (m_BuildPlaneHeightValue != null)
+                UpdateBuildPlaneHeight();
+            if (m_SetBuildPlaneButton != null)
+                UpdateBuildPlanePlacementButton();
+            if (m_ShowHeightLabel != null)
+                UpdateShowHeight();
+            if (m_SceneScaleValue != null)
+                UpdateSceneScale();
         }
 
         public void ToggleShowGrid()
@@ -90,6 +105,27 @@ namespace TiltBrush
             PlayerPrefs.Save();
             m_ShowGridButton.SetButtonSelected(visible);
             SelectionManager.m_Instance?.UpdateSnapGridVisualization();
+        }
+
+        public void ToggleShowConstructionPlane()
+        {
+            bool show = !ShowConstructionPlane;
+            s_ShowConstructionPlane = show;
+            PlayerPrefs.SetInt(kShowConstructionPlanePreference, show ? 1 : 0);
+            PlayerPrefs.Save();
+            UpdateConstructionPlaneToggle();
+            SelectionManager.m_Instance?.UpdateSnapGridVisualization();
+        }
+
+        private void UpdateConstructionPlaneToggle()
+        {
+            if (m_ShowConstructionPlaneButton == null)
+                return;
+            bool show = ShowConstructionPlane;
+            m_ShowConstructionPlaneButton.SetButtonSelected(show);
+            string label = show ? "Drawing Grid On" : "Drawing Grid Off";
+            m_ShowConstructionPlaneButton.m_ButtonLabel = label;
+            m_ShowConstructionPlaneButton.GetComponentInChildren<TextMeshPro>(true).text = label;
         }
 
         public void ToggleShowHeight()
@@ -124,17 +160,42 @@ namespace TiltBrush
         {
             base.OnWidgetHide();
             var controls = SketchControlsScript.m_Instance;
-            if (controls != null && controls.GridCalibrationActive)
-                controls.SetGridCalibration(false);
+            if (Type == PanelType.SceneSettings)
+                controls?.SetGridCalibration(false);
+            else if (Type == PanelType.ConstructionPlane)
+                controls?.SetBuildPlanePlacement(false);
         }
 
-        public void StepFloorHeight(int halfInchSteps)
+        public void ToggleBuildPlanePlacement()
+        {
+            var controls = SketchControlsScript.m_Instance;
+            if (controls == null)
+                return;
+
+            controls.SetBuildPlanePlacement(!controls.BuildPlanePlacementActive);
+            UpdateBuildPlanePlacementButton();
+        }
+
+        private void UpdateBuildPlanePlacementButton()
+        {
+            var controls = SketchControlsScript.m_Instance;
+            bool active = controls?.BuildPlanePlacementActive == true;
+            bool available = active || controls?.CanPositionBuildPlane == true;
+            if (m_BuildPlanePlacementState == (available, active))
+                return;
+
+            m_SetBuildPlaneButton.SetButtonAvailable(available);
+            m_SetBuildPlaneButton.SetButtonSelected(active);
+            m_SetBuildPlaneButton.GetComponentInChildren<TextMeshPro>(true).text = active ? "Finish" : "Set Build Plane";
+            m_BuildPlanePlacementState = (available, active);
+        }
+
+        public void StepBuildPlaneHeight(int halfInchSteps)
         {
             if (App.Instance == null || App.Scene == null)
                 return;
-
-            App.Scene.StepFloorHeight(halfInchSteps);
-            UpdateFloorHeight();
+            App.Scene.StepConstructionPlane(halfInchSteps);
+            UpdateBuildPlaneHeight();
         }
 
         public void StepSceneScale(int tenths)
@@ -159,25 +220,25 @@ namespace TiltBrush
             m_DisplayedSceneScale = state;
         }
 
-        private void UpdateFloorHeight()
+        private void UpdateBuildPlaneHeight()
         {
             var scene = App.Instance != null ? App.Scene : null;
             bool available = scene != null && scene.CanEditFloorHeight;
-            if (m_FloorHeightAvailable != available)
+            if (m_BuildPlaneHeightAvailable != available)
             {
-                foreach (var button in m_FloorHeightButtons)
+                foreach (var button in m_BuildPlaneHeightButtons)
                     button.SetButtonAvailable(available);
-                m_FloorHeightAvailable = available;
+                m_BuildPlaneHeightAvailable = available;
             }
 
-            int height = scene != null ? scene.FloorHeightHalfInches : 0;
-            if (m_DisplayedFloorHeight != height)
+            int height = scene?.DisplayedBuildPlaneOffsetHalfInches ?? 0;
+            if (m_DisplayedBuildPlaneHeight != height)
             {
                 long magnitude = System.Math.Abs((long)height);
                 string sign = height < 0 ? "-" : height > 0 ? "+" : "";
                 string fraction = magnitude % 2 != 0 ? ".5" : "";
-                m_FloorHeightValue.text = $"{sign}{magnitude / 24} ft {magnitude % 24 / 2}{fraction} in";
-                m_DisplayedFloorHeight = height;
+                m_BuildPlaneHeightValue.text = $"{sign}{magnitude / 24} ft {magnitude % 24 / 2}{fraction} in";
+                m_DisplayedBuildPlaneHeight = height;
             }
         }
 

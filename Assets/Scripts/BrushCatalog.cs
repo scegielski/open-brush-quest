@@ -181,25 +181,27 @@ namespace TiltBrush
                 m_AllBrushes = new HashSet<Brush>(m_GuidToBrush.Values);
             }
 
-            // Postprocess: put brushes into parse-friendly list
             m_GuiBrushList.Clear();
-            foreach (var brush in m_GuidToBrush.Values)
-            {
-                if (brush.m_DurableName != "Icing" && brush.m_DurableName != "DuctTape" &&
-                    TransitionBrush.StyleFor(brush) == TransitionBrush.SweepStyle.None &&
-                    !ModularCopingBrush.IsModular(brush) && !SlabBrush.IsSlab(brush))
-                    continue;
-                // Some brushes are hardcoded as hidden
-                if (brush.m_HiddenInGui) continue;
-                // Always include if experimental mode is on
-                if (Config.IsExperimental || !App.Instance.IsBrushExperimental(brush))
-                {
-                    m_GuiBrushList.Add(brush);
-                }
-            }
+            m_GuiBrushList.AddRange(m_GuidToBrush.Values
+                .Where(brush => RampBrushOrder(brush) >= 0 && !brush.m_HiddenInGui &&
+                    (Config.IsExperimental || !App.Instance.IsBrushExperimental(brush)))
+                .OrderBy(RampBrushOrder));
             BrushCatalogChanged?.Invoke();
         }
 
+
+        internal static int RampBrushOrder(BrushDescriptor brush)
+        {
+            if (brush.m_DurableName == TransitionBrush.BrushName)
+                return 0;
+            if (SlabBrush.IsSlab(brush))
+                return 1;
+            if (ObstacleBrush.ShapeFor(brush) == ObstacleBrush.Shape.Stairs)
+                return 2;
+            if (ObstacleBrush.ShapeFor(brush) == ObstacleBrush.Shape.Rail)
+                return 3;
+            return ModularCopingBrush.IsModular(brush) ? 4 : -1;
+        }
 
         public Brush[] GetTagFilteredBrushList(List<string> includeTags = null, List<string> excludeTags = null)
         {

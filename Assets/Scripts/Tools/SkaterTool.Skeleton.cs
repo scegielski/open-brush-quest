@@ -81,6 +81,8 @@ namespace TiltBrush
             if (m_BoneRenderer == null)
                 return;
             m_BoneRenderer.enabled = m_ShowSkeleton && !RampPassthroughActive;
+            if (m_EditingAnimation)
+                m_BoneRenderer.enabled = true;
             if (!m_BoneRenderer.enabled)
                 return;
 

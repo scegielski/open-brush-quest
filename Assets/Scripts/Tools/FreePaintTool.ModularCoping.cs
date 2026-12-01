@@ -71,23 +71,27 @@ namespace TiltBrush
             CancelModularCopingPlacement();
         }
 
-        private void UpdateModularCopingPlacement(bool canDraw)
+        private void UpdateModularCopingPanel(bool canOpen)
         {
             var panels = PanelManager.m_Instance;
-            bool docked = panels.IsMobileManagedDock(BasePanel.PanelType.ModularCoping);
-            if (docked)
+            if (panels.IsMobileManagedDock(BasePanel.PanelType.ModularCoping))
                 panels.SetMobileModularCoping(true);
+            else if (canOpen && !m_brushTrigger)
+                OpenModularCopingPanel();
+        }
 
+        private void UpdateModularCopingPlacement(bool canDraw)
+        {
             if (!canDraw || App.ActiveCanvas == null)
             {
                 CancelModularCopingPlacement();
+                UpdateModularCopingPanel(false);
                 return;
             }
 
             if (m_SplineCanvas == null)
                 BeginSplineDraft();
-            if (!docked && !m_brushTrigger)
-                OpenModularCopingPanel();
+            UpdateModularCopingPanel(true);
             int length = ModularCopingLengthPercent;
             if (length == 0)
             {
@@ -248,7 +252,7 @@ namespace TiltBrush
                 m_BrushGuid = brush.m_Guid,
                 m_BrushSize = brush.m_BrushSizeRange.x,
                 m_BrushScale = placement.scale,
-                m_Flags = flags,
+                m_Flags = SetStrokePassthroughCommand.WithFlag(flags, m_DraftBrushPassthrough),
                 m_Color = App.BrushColor.CurrentColor,
                 m_ControlPoints = points,
                 m_ControlPointsToDrop = new bool[points.Length],

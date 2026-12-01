@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -25,6 +25,11 @@ namespace TiltBrush
         private BasePanel m_PanelSibling;
         private Vector3 m_BaseScale;
         private float m_PreviousShowRatio;
+        private float m_WindowSize = 1f;
+        private Axis m_WindowResizeAxis = Axis.Invalid;
+
+        internal bool IsAnimationEditorWindow =>
+            m_PanelSibling != null && m_PanelSibling.Type == BasePanel.PanelType.AnimationEditor;
 
         public BasePanel PanelSibling
         {
@@ -136,8 +141,76 @@ namespace TiltBrush
         {
             if (m_PanelSibling != null)
             {
-                transform.localScale = m_BaseScale * fShowRatio;
+                if (IsAnimationEditorWindow)
+                    m_PanelSibling.SetScale(m_WindowSize * fShowRatio);
+                else
+                    transform.localScale = m_BaseScale * fShowRatio;
             }
+        }
+
+        public override Vector2 GetWidgetSizeRange() =>
+            IsAnimationEditorWindow ? new Vector2(0.55f, 2.5f) : base.GetWidgetSizeRange();
+
+        public override float GetSignedWidgetSize() =>
+            IsAnimationEditorWindow ? m_WindowSize : base.GetSignedWidgetSize();
+
+        protected override void SetWidgetSizeInternal(float scale)
+        {
+            if (!IsAnimationEditorWindow)
+                return;
+            var bounds = GetWidgetSizeRange();
+            m_WindowSize = Mathf.Clamp(scale, bounds.x, bounds.y);
+            UpdatePanelScale(GetShowRatio());
+        }
+
+        protected override void OnUserBeginTwoHandGrab(Vector3 primaryHand, Vector3 secondaryHand,
+            bool secondaryHandInObject)
+        {
+            base.OnUserBeginTwoHandGrab(primaryHand, secondaryHand, secondaryHandInObject);
+            if (IsAnimationEditorWindow)
+            {
+                Vector3 offset = transform.InverseTransformDirection(secondaryHand - primaryHand);
+                m_WindowResizeAxis = ChooseWindowResizeAxis(offset, secondaryHandInObject);
+            }
+        }
+
+        internal static Axis ChooseWindowResizeAxis(Vector3 localHandOffset, bool secondaryHandInObject)
+        {
+            if (secondaryHandInObject)
+                return Axis.Invalid;
+
+            float x = Mathf.Abs(localHandOffset.x);
+            float y = Mathf.Abs(localHandOffset.y);
+            if (Mathf.Abs(localHandOffset.z) > Mathf.Max(x, y))
+                return Axis.Invalid;
+
+            if (x > 1.25f * y)
+                return Axis.X;
+            return y > 1.25f * x ? Axis.Y : Axis.Invalid;
+        }
+
+        public override Axis GetScaleAxis(Vector3 handA, Vector3 handB, out Vector3 direction, out float extent)
+        {
+            if (m_PanelSibling is not AnimationEditorPanel panel || m_WindowResizeAxis == Axis.Invalid)
+                return base.GetScaleAxis(handA, handB, out direction, out extent);
+
+            direction = m_WindowResizeAxis == Axis.X ? transform.right : transform.up;
+            extent = panel.WindowDimensions[(int)m_WindowResizeAxis] * Mathf.Abs(transform.lossyScale.x);
+            return m_WindowResizeAxis;
+        }
+
+        internal Vector2 GetWindowAxisSizeRange(Axis axis) =>
+            ((AnimationEditorPanel)m_PanelSibling).GetDimensionRange(axis) * Mathf.Abs(transform.lossyScale.x);
+
+        public override void RecordAndApplyScaleToAxis(float deltaScale, Axis axis)
+        {
+            if (m_PanelSibling is not AnimationEditorPanel panel || axis is not (Axis.X or Axis.Y))
+                return;
+
+            Vector2 ratio = panel.ResizeWindow(axis, deltaScale);
+            Vector3 scale = new Vector3(ratio.x, ratio.y, 1f);
+            foreach (Transform highlight in HighlightMeshXfs)
+                highlight.localScale = Vector3.Scale(highlight.localScale, scale);
         }
 
         public void SetActiveTintToShowError(bool bError)
@@ -148,8 +221,8 @@ namespace TiltBrush
         override public float GetActivationScore(
             Vector3 vControllerPos, InputManager.ControllerName name)
         {
-            // Not allowed to grab panels unless we're in advanced mode.
-            if (!PanelManager.m_Instance.AdvancedModeActive() ||
+            // The floating animation window is editable in either UI mode.
+            if ((!IsAnimationEditorWindow && !PanelManager.m_Instance.AdvancedModeActive()) ||
                 PanelManager.m_Instance.IsMobileManagedDock(m_PanelSibling.Type))
             {
                 return -1.0f;
@@ -198,6 +271,7 @@ namespace TiltBrush
 
         protected override void OnUserEndInteracting()
         {
+            m_WindowResizeAxis = Axis.Invalid;
             base.OnUserEndInteracting();
             PanelSibling.WidgetSiblingEndInteraction();
             PanelManager.m_Instance.RefreshConfiguredFlag();

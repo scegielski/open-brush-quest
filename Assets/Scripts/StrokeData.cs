@@ -37,6 +37,30 @@ namespace TiltBrush
     {
         public int WidthHalfInches;
         public int GridHalfInches;
+        public int ThicknessHalfInches;
+    }
+
+    [Serializable]
+    public struct ConstructionStrokeSettings
+    {
+        public bool HasBase;
+        public bool SolidSlab;
+        public int BaseOffsetHalfInches;
+        public int StairTreads;
+        public int RailRadiusHalfInches;
+        public int SlabEdgeCoping;
+
+        internal bool HasOverrides => HasBase || SolidSlab || StairTreads != 0 ||
+            RailRadiusHalfInches != 0 || SlabEdgeCoping != 0;
+
+        internal TransitionBrush.CopingKind GetSlabEdge(int edge) =>
+            (TransitionBrush.CopingKind)((SlabEdgeCoping >> (2 * edge)) & 3);
+
+        internal void SetSlabEdge(int edge, TransitionBrush.CopingKind kind)
+        {
+            int shift = 2 * edge;
+            SlabEdgeCoping = (SlabEdgeCoping & ~(3 << shift)) | ((int)kind << shift);
+        }
     }
 
     [Serializable]
@@ -78,6 +102,7 @@ namespace TiltBrush
         public SketchMemoryScript.StrokeFlags m_Flags;
         public TransitionFinishSettings m_TransitionFinish;
         public SlabDimensions m_SlabDimensions;
+        public ConstructionStrokeSettings m_Construction;
         public SlabSculptData m_SlabSculpt;
         // Seed for deterministic pseudo-random numbers for geometry generation.
         // Not currently serialized.
@@ -128,6 +153,7 @@ namespace TiltBrush
                 this.m_Flags = existing.m_Flags;
                 this.m_TransitionFinish = existing.m_TransitionFinish;
                 this.m_SlabDimensions = existing.m_SlabDimensions;
+                this.m_Construction = existing.m_Construction;
                 this.m_SlabSculpt = existing.m_SlabSculpt?.Clone();
                 this.m_Seed = existing.m_Seed;
                 this.m_Group = existing.m_Group;

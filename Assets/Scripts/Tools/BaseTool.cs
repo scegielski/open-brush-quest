@@ -56,7 +56,8 @@ namespace TiltBrush
             SnipTool = 11000,
             JoinTool = 11001,
             SlabSculptTool = 11002,
-            SkaterTool = 11003
+            SkaterTool = 11003,
+            AnimationEditor = 11004
         }
         public ToolType m_Type;
 

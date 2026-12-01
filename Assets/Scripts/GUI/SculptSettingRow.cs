@@ -14,19 +14,24 @@ namespace TiltBrush
         [SerializeField] private ActionButton m_Decrease;
         [SerializeField] private ActionButton m_Increase;
 
+        private Func<string> m_ReadValue;
+
         internal void Bind(string label, Func<string> value, Action<int> step)
         {
             gameObject.name = label;
             m_Label.text = label;
-            m_Value.text = value();
-            m_Decrease.AddClickListener(() => Adjust(-1, value, step));
-            m_Increase.AddClickListener(() => Adjust(1, value, step));
+            m_ReadValue = value;
+            RefreshValue();
+            m_Decrease.AddClickListener(() => Adjust(-1, step));
+            m_Increase.AddClickListener(() => Adjust(1, step));
         }
 
-        private void Adjust(int direction, Func<string> value, Action<int> step)
+        internal void RefreshValue() => m_Value.text = m_ReadValue();
+
+        private void Adjust(int direction, Action<int> step)
         {
             step(direction);
-            m_Value.text = value();
+            RefreshValue();
         }
     }
 }

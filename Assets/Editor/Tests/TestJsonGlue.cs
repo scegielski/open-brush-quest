@@ -74,6 +74,19 @@ namespace TiltBrush
         }
 
         [Test]
+        public void ConstructionPlaneOffsetRoundTripsIndependentlyOfFloorHeight()
+        {
+            var metadata = Deserialize<SketchMetadata>(Serialize(new SketchMetadata
+            {
+                FloorHeightHalfInches = 14,
+                ConstructionPlaneOffsetHalfInches = -25,
+            }));
+            Assert.That(metadata.FloorHeightHalfInches, Is.EqualTo(14));
+            Assert.That(metadata.ConstructionPlaneOffsetHalfInches, Is.EqualTo(-25));
+            Assert.That(Deserialize<SketchMetadata>("{}").ConstructionPlaneOffsetHalfInches, Is.Zero);
+        }
+
+        [Test]
         public void TestReadTrTransform()
         {
             var xf = Deserialize<TrTransform>("[ [0,1,0], [0,0,0,1], 3]");

@@ -120,6 +120,9 @@ namespace TiltBrush
             Spline = 20303,
             TransitionSettings = 20304,
             ModularCoping = 20305,
+            SceneSettings = 20306,
+            ConstructionPlane = 20307,
+            AnimationEditor = 20308,
         }
 
         private enum FixedTransitionState

@@ -11,7 +11,7 @@ namespace TiltBrush
 {
     public class TransitionSettingsPanel : BasePanel
     {
-        private enum Content { Empty, Transition, SteelCoping, PoolCoping, PoolTile, Icing, DuctTape, Slab }
+        private enum Content { Empty, Brush, Transition, SteelCoping, PoolCoping, PoolTile, Icing, DuctTape, Slab, Obstacle, Rail, Stairs }
 
         [SerializeField] private TextMeshPro m_ContextLabel;
         [SerializeField] private TextMeshPro m_PrimaryLabel;
@@ -32,16 +32,18 @@ namespace TiltBrush
         [SerializeField] private TextActionButton[] m_CopingOptions;
         [SerializeField] private TextActionButton[] m_TileOptions;
         [SerializeField] private TextActionButton[] m_DeckOptions;
-        [SerializeField] private GameObject m_SlabActions;
-        [SerializeField] private TextActionButton m_SlabDrawButton;
-        [SerializeField] private TextActionButton m_SlabEraseButton;
-        [SerializeField] private TextActionButton m_ResetSlabHeightButton;
+        [SerializeField] private GameObject m_SlabEdges;
+        [SerializeField] private TextActionButton[] m_SlabEdgeButtons;
 
         private FreePaintTool.TransitionSettings? m_DisplayedSettings;
+        private (bool Available, bool Enabled)? m_DisplayedPassthrough;
+        private (BrushDescriptor Brush, bool Selected)? m_DisplayedBrush;
         private (Content Content, bool MaterialsPage, CopingKind Coping, bool Tile)? m_Layout;
         private float m_DisplayedMeasuredSize = float.NaN;
-        private (int Width, int Grid, bool Selected)? m_DisplayedSlab;
-        private (bool Drawing, bool Erasing, bool CanReset)? m_DisplayedSlabActions;
+        private (int Width, int Grid, int Edges, bool Selected)? m_DisplayedSlab;
+        private (int Width, int Detail, bool Selected)? m_DisplayedObstacle;
+        private TextMeshPro[] m_SlabEdgeLabels;
+        private static readonly string[] SlabEdgeNames = { "Left", "Right", "Start", "End" };
         private bool m_MaterialsPage;
         private TextMeshPro m_AutoOrientLabel;
 
@@ -69,6 +71,7 @@ namespace TiltBrush
 
             base.InitPanel();
             m_AutoOrientLabel = m_AutoOrientButton.GetComponentInChildren<TextMeshPro>(true);
+            m_SlabEdgeLabels = System.Array.ConvertAll(m_SlabEdgeButtons, button => button.GetComponentInChildren<TextMeshPro>(true));
             UpdateReadouts();
         }
 
@@ -85,6 +88,13 @@ namespace TiltBrush
             var tool = ActiveTool;
             if (tool == null)
                 return;
+
+            if (tool.TryGetObstacleWidth(out _, out _, out _))
+            {
+                tool.StepObstacleWidth(direction);
+                UpdateReadouts();
+                return;
+            }
 
             if (tool.TryGetTransitionSettings(out var settings))
             {
@@ -192,6 +202,12 @@ namespace TiltBrush
             }
 
             var tool = ActiveTool;
+            if (tool != null && tool.TryGetObstacleWidth(out _, out _, out _))
+            {
+                tool.StepObstacleDetail(direction);
+                UpdateReadouts();
+                return;
+            }
             if (m_MaterialsPage && tool != null && tool.TryGetTransitionSettings(out var settings) &&
                 settings.Options.Coping == CopingKind.Pool)
             {
@@ -255,40 +271,18 @@ namespace TiltBrush
         public void ToggleRampPassthrough()
         {
             var tool = ActiveTool;
-            if (tool == null || !tool.TryGetTransitionSettings(out var settings) ||
-                settings.Kind != SettingsKind.Ramp)
+            if (tool == null || !tool.TryGetBrushPassthrough(out bool enabled, out _))
                 return;
 
-            settings.PassthroughInSkater = !settings.PassthroughInSkater;
-            tool.SetTransitionSettings(settings);
+            tool.SetBrushPassthrough(!enabled);
             UpdateReadouts();
         }
 
-        public void StartSlabDraw()
-        {
-            RampToolsPanel.ActivateDrawingTool();
-            UpdateReadouts();
-        }
-
-        public void StartSlabErase()
-        {
-            var surface = SketchSurfacePanel.m_Instance;
-            if (surface == null || !App.Instance.IsInStateThatAllowsPainting() ||
-                MultiplayerManager.m_Instance.IsViewOnly)
-                return;
-
-            SketchControlsScript.m_Instance.EatGazeObjectInput();
-            surface.RequestHideActiveTool(true);
-            surface.EnableSpecificTool(BaseTool.ToolType.EraserTool);
-            UpdateReadouts();
-        }
-
-        public void ResetSlabHeight()
+        public void CycleSlabEdge(int edge)
         {
             if (MultiplayerManager.m_Instance.IsViewOnly)
                 return;
-
-            SlabSettingsTool?.ResetSelectedSlabHeight();
+            SlabSettingsTool?.CycleSlabEdge(edge);
             UpdateReadouts();
         }
 
@@ -301,30 +295,63 @@ namespace TiltBrush
         private void UpdateReadouts()
         {
             var tool = ActiveTool;
+            bool enabled = false;
+            bool passthroughSelection = false;
+            bool hasPassthrough = tool != null && tool.TryGetBrushPassthrough(out enabled, out passthroughSelection);
+            var passthrough = (Available: hasPassthrough, Enabled: enabled && hasPassthrough);
+            if (m_DisplayedPassthrough != passthrough)
+            {
+                if (m_DisplayedPassthrough?.Available != hasPassthrough)
+                    m_PassthroughButton.SetButtonAvailable(hasPassthrough);
+                m_PassthroughButton.SetButtonSelected(passthrough.Enabled);
+                m_DisplayedPassthrough = passthrough;
+            }
+
             var slabTool = SlabSettingsTool;
             if (slabTool != null && slabTool.TryGetSlabSettings(out var slab, out bool selected))
             {
                 m_DisplayedSettings = null;
                 m_MaterialsPage = false;
-                var values = (slab.WidthHalfInches, slab.GridHalfInches, selected);
+                var construction = slabTool.GetConstructionSettings();
+                var values = (slab.WidthHalfInches, slab.GridHalfInches, construction.SlabEdgeCoping, selected);
                 if (ApplyLayout(Content.Slab) || m_DisplayedSlab != values)
                 {
                     m_ContextLabel.text = selected ? "Selected Slab" : "Slab";
                     m_PrimaryValue.text = TransitionBrush.FormatFeetAndInches(slab.WidthHalfInches * 0.5f);
                     m_DeckDepthValue.text = TransitionBrush.FormatFeetAndInches(slab.GridHalfInches * 0.5f);
+                    for (int edge = 0; edge < m_SlabEdgeButtons.Length; ++edge)
+                    {
+                        var kind = construction.GetSlabEdge(edge);
+                        m_SlabEdgeLabels[edge].text = $"{SlabEdgeNames[edge]}: {kind}";
+                        m_SlabEdgeButtons[edge].SetButtonSelected(kind != CopingKind.None);
+                    }
                     m_DisplayedSlab = values;
                 }
-                var actions = (
-                    Drawing: tool != null && tool.IsSplineActionSelected(FreePaintTool.SplineAction.Draw),
-                    Erasing: tool == null,
-                    CanReset: selected && slabTool.CanResetSelectedSlabHeight && !MultiplayerManager.m_Instance.IsViewOnly);
-                if (m_DisplayedSlabActions != actions)
+                return;
+            }
+
+            if (tool != null && tool.TryGetObstacleWidth(out var brush, out int width, out bool obstacleSelected))
+            {
+                m_DisplayedSettings = null;
+                m_MaterialsPage = false;
+                Content shape = ObstacleBrush.ShapeFor(brush) switch
                 {
-                    m_SlabDrawButton.SetButtonSelected(actions.Drawing);
-                    m_SlabEraseButton.SetButtonSelected(actions.Erasing);
-                    m_ResetSlabHeightButton.SetButtonAvailable(actions.CanReset);
-                    m_DisplayedSlabActions = actions;
+                    ObstacleBrush.Shape.Rail => Content.Rail,
+                    ObstacleBrush.Shape.Stairs => Content.Stairs,
+                    _ => Content.Obstacle,
+                };
+                var construction = tool.GetConstructionSettings();
+                int detail = shape == Content.Rail ? construction.RailRadiusHalfInches : construction.StairTreads;
+                var values = (width, detail, obstacleSelected);
+                if (ApplyLayout(shape) || m_DisplayedObstacle != values)
+                {
+                    m_PrimaryValue.text = TransitionBrush.FormatFeetAndInches(width * 0.5f);
+                    m_DeckDepthValue.text = shape == Content.Rail ? FormatInches(detail == 0 ? 1f : detail * 0.5f) :
+                        detail > 0 ? detail.ToString() : "Auto";
+                    m_DisplayedObstacle = values;
                 }
+                string name = brush.m_DurableName;
+                m_ContextLabel.text = obstacleSelected ? "Selected " + name : name;
                 return;
             }
 
@@ -340,6 +367,16 @@ namespace TiltBrush
                     m_DisplayedMeasuredSize = inches;
                     m_ContextLabel.text = icing ? (isSelection ? "Selected Icing" : "Icing")
                         : (isSelection ? "Selected Duct Tape" : "Duct Tape");
+                }
+                else if (hasPassthrough)
+                {
+                    var brushContext = (Brush: tool.TransitionSettingsBrush, Selected: passthroughSelection);
+                    if (ApplyLayout(Content.Brush) || m_DisplayedBrush != brushContext)
+                    {
+                        string displayName = brushContext.Brush != null ? brushContext.Brush.m_DurableName : "Brush";
+                        m_ContextLabel.text = brushContext.Selected ? "Selected " + displayName : displayName;
+                        m_DisplayedBrush = brushContext;
+                    }
                 }
                 else if (ApplyLayout(Content.Empty))
                     m_ContextLabel.text = "Select a brush or curve";
@@ -401,8 +438,6 @@ namespace TiltBrush
                     SelectOption(m_TileOptions, settings.Options.Tile ? 1 : 0);
                 if (layoutChanged || previous?.Options.Deck != settings.Options.Deck)
                     SelectOption(m_DeckOptions, settings.Options.Deck ? 1 : 0);
-                if (layoutChanged || previous?.PassthroughInSkater != settings.PassthroughInSkater)
-                    m_PassthroughButton.SetButtonSelected(settings.PassthroughInSkater);
                 if (layoutChanged || previous?.AutoOrient != settings.AutoOrient)
                 {
                     string autoOrientLabel = settings.AutoOrient ? "Auto Orient: On" : "Auto Orient: Off";
@@ -458,44 +493,48 @@ namespace TiltBrush
             bool tileSettings = tile && (m_MaterialsPage || content == Content.PoolTile);
             bool tileOnly = content == Content.PoolTile || (tileSettings && coping == CopingKind.None);
             bool slab = content == Content.Slab;
-            m_DepthControls.localPosition = Vector3.up * (pool || slab ? 0.465f : 0f);
+            bool obstacleDetail = content is Content.Rail or Content.Stairs;
+            m_DepthControls.localPosition = Vector3.up * (pool || slab || obstacleDetail ? 0.465f : 0f);
             m_TileColorControls.localPosition = Vector3.up * (tileOnly ? 0.93f : 0f);
-            m_PrimaryLabel.text = content is Content.DuctTape or Content.Slab ? "Width" : tileOnly ? "Tile Rows"
+            m_PrimaryLabel.text = content is Content.DuctTape or Content.Slab or Content.Obstacle or Content.Rail or Content.Stairs ? "Width" : tileOnly ? "Tile Rows"
                 : m_MaterialsPage && coping == CopingKind.Steel ? "Diameter"
                 : m_MaterialsPage && pool ? "Lip Radius" : "Radius";
-            m_DepthLabel.text = slab ? "Grid Size" : m_MaterialsPage && pool ? "Coping Depth" : pool ? "Depth" : "Deck Depth";
-            m_PrimaryControls.gameObject.SetActive(content != Content.Empty);
-            m_DepthControls.gameObject.SetActive(mainRamp || pool || slab);
+            m_DepthLabel.text = content switch
+            {
+                Content.Slab => "Grid Size",
+                Content.Rail => "Radius",
+                Content.Stairs => "Steps",
+                _ => m_MaterialsPage && pool ? "Coping Depth" : pool ? "Depth" : "Deck Depth",
+            };
+            m_PrimaryControls.gameObject.SetActive(content is not (Content.Empty or Content.Brush));
+            m_DepthControls.gameObject.SetActive(mainRamp || pool || slab || obstacleDetail);
             m_RampControls.gameObject.SetActive(mainRamp);
-            m_SlabActions.SetActive(slab);
+            m_SlabEdges.SetActive(slab);
             m_TileRowsControls.gameObject.SetActive(tileSettings && !tileOnly);
             m_TileColorControls.gameObject.SetActive(tileSettings);
 
             bool hasMaterials = ramp && (coping != CopingKind.None || tile);
-            bool showPassthrough = mainRamp;
-            bool compact = showPassthrough && hasMaterials;
+            bool compact = mainRamp && hasMaterials;
             float buttonOffset = compact ? 1.05f : 0.86f;
-            var passthroughPosition = m_PassthroughButton.transform.localPosition;
-            passthroughPosition.x = compact ? 0f : buttonOffset;
-            m_PassthroughButton.transform.localPosition = passthroughPosition;
-            m_PassthroughButton.gameObject.SetActive(showPassthrough);
-            foreach (var button in new[] { m_AutoOrientButton, m_PassthroughButton, m_MaterialsButton })
-            {
-                var scale = button.transform.localScale;
-                scale.x = compact ? 0.96f : 1.45f;
-                button.transform.localScale = scale;
-            }
-            var autoOrientPosition = m_AutoOrientButton.transform.localPosition;
-            autoOrientPosition.x = hasMaterials || showPassthrough ? -buttonOffset : 0f;
-            m_AutoOrientButton.transform.localPosition = autoOrientPosition;
-            var materialsPosition = m_MaterialsButton.transform.localPosition;
-            materialsPosition.x = mainRamp ? buttonOffset : 0f;
-            m_MaterialsButton.transform.localPosition = materialsPosition;
+            float buttonWidth = compact ? 0.96f : 1.45f;
+            PlaceFooterButton(m_AutoOrientButton, -buttonOffset, buttonWidth);
+            PlaceFooterButton(m_PassthroughButton,
+                compact ? 0f : mainRamp ? buttonOffset : hasMaterials ? -buttonOffset : 0f, buttonWidth);
+            PlaceFooterButton(m_MaterialsButton, buttonOffset, buttonWidth);
+            m_PassthroughButton.gameObject.SetActive(content != Content.Empty);
             string materialsButtonLabel = m_MaterialsPage ? "Back" : "Materials";
             m_MaterialsButton.m_ButtonLabel = materialsButtonLabel;
             m_MaterialsButton.GetComponentInChildren<TextMeshPro>(true).text = materialsButtonLabel;
             m_MaterialsButton.gameObject.SetActive(hasMaterials);
             return true;
+        }
+
+        private static void PlaceFooterButton(TextActionButton button, float x, float width)
+        {
+            var position = button.transform.localPosition;
+            position.x = x;
+            button.transform.localPosition = position;
+            button.SetLayoutWidth(width);
         }
 
         private static void SelectOption(TextActionButton[] buttons, int selected)

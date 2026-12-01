@@ -10715,7 +10715,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   m_GlobalNoiseTexture: {fileID: 2800000, guid: 13d389131c327b94f84fbac121bf6f8f, type: 3}
-  m_DefaultBrush: {fileID: 11400000, guid: 2f212815f4d3c1a4681afeeaf9c6dc37, type: 2}
+  m_DefaultBrush: {fileID: 11400000, guid: e5360d58d8d84dcea3c9c829e104ad4b, type: 2}
   m_ZapboxDefaultBrush: {fileID: 11400000, guid: eb608f68fb3036b47be357a021ed7618, type: 2}
   m_BlocksMaterials:
   - brushDescriptor: {fileID: 11400000, guid: 0e87b49c65463a343a448a556d7d6c3e, type: 2}
@@ -26494,6 +26494,30 @@ MonoBehaviour:
   - m_PanelPrefab: {fileID: 199434, guid: de22d465caf3f20419b98ce5290a7e57, type: 3}
     m_ModeVr: 1
     m_ModeMono: 1
+    m_ModeQuest: 1
+    m_Basic: 1
+    m_Advanced: 1
+    m_ViewOnly: 0
+    m_Multiplayer: 0
+  - m_PanelPrefab: {fileID: 199434, guid: 7e1d2c75ddb44b9fa9620e6996e76927, type: 3}
+    m_ModeVr: 1
+    m_ModeMono: 1
+    m_ModeQuest: 1
+    m_Basic: 1
+    m_Advanced: 1
+    m_ViewOnly: 0
+    m_Multiplayer: 0
+  - m_PanelPrefab: {fileID: 199434, guid: d69668f2971b4a19b43bce00334331bb, type: 3}
+    m_ModeVr: 1
+    m_ModeMono: 1
+    m_ModeQuest: 1
+    m_Basic: 1
+    m_Advanced: 1
+    m_ViewOnly: 0
+    m_Multiplayer: 0
+  - m_PanelPrefab: {fileID: 199434, guid: be593cdc94bb459c8266fbe2337e6426, type: 3}
+    m_ModeVr: 1
+    m_ModeMono: 0
     m_ModeQuest: 1
     m_Basic: 1
     m_Advanced: 1

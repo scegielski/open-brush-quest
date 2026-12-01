@@ -1,4 +1,4 @@
-﻿// Copyright 2024 The Open Brush Authors
+// Copyright 2024 The Open Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -36,6 +36,14 @@ namespace TiltBrush
         private void SetTextLabel()
         {
             GetComponentInChildren<TextMeshPro>().text = m_ButtonLabel;
+        }
+
+        internal void SetLayoutWidth(float width)
+        {
+            var scale = transform.localScale;
+            scale.x = width;
+            transform.localScale = scale;
+            m_ScaleBase.x = width;
         }
 
         public override void SetButtonSelected(bool bSelected)

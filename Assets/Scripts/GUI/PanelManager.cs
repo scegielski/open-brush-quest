@@ -324,6 +324,8 @@ namespace TiltBrush
         private bool m_FirstSketchLoad = true;
         private PanelAvailabilityMode m_PanelAvailabilityMode;
         private bool m_UseMobileRampCarousel;
+        private PanelData m_AnimationEditorPanel;
+        private bool m_AnimationPanelPlaced;
         private BasePanel.PanelType m_MobileUpperToolsPanel = BasePanel.PanelType.Spline;
         private BasePanel.PanelType m_MobileBrushSettingsPanel = BasePanel.PanelType.TransitionSettings;
 
@@ -545,6 +547,7 @@ namespace TiltBrush
                 type == BasePanel.PanelType.Multiplayer || type == BasePanel.PanelType.QuillLibrary ||
                 type == BasePanel.PanelType.Spline || type == BasePanel.PanelType.TransitionSettings ||
                 type == BasePanel.PanelType.ModularCoping ||
+                type is BasePanel.PanelType.SceneSettings or BasePanel.PanelType.ConstructionPlane or BasePanel.PanelType.AnimationEditor ||
                 (m_UseMobileRampCarousel && IsMobileUpperToolsPanel(type));
         }
 
@@ -566,8 +569,8 @@ namespace TiltBrush
 
         void OnDestroy()
         {
-            if (m_UseMobileRampCarousel && App.Instance != null)
-                App.Switchboard.ToolChanged -= RefreshMobileDrawingPanelVisibility;
+            if (App.Instance != null)
+                App.Switchboard.ToolChanged -= OnActiveToolChanged;
 
             if (MultiplayerManager.m_Instance != null)
             {
@@ -677,8 +680,7 @@ namespace TiltBrush
 
             TintWandPaneVisuals(true);
 
-            if (m_UseMobileRampCarousel)
-                App.Switchboard.ToolChanged += RefreshMobileDrawingPanelVisibility;
+            App.Switchboard.ToolChanged += OnActiveToolChanged;
 
             if (MultiplayerManager.m_Instance != null)
             {
@@ -751,6 +753,8 @@ namespace TiltBrush
 
                 // Add to general list.
                 m_AllPanels.Add(newData);
+                if (p.Type == BasePanel.PanelType.AnimationEditor)
+                    m_AnimationEditorPanel = newData;
 
                 // Add to custom list.
                 if (p.Type == BasePanel.PanelType.Sketchbook ||
@@ -806,6 +810,7 @@ namespace TiltBrush
                     BasePanel.PanelType.SnapSettings => 3.55f,
                     BasePanel.PanelType.GuideTools => 2.25f,
                     BasePanel.PanelType.Lights => 2.8f,
+                    BasePanel.PanelType.SceneSettings or BasePanel.PanelType.ConstructionPlane => 3.55f,
                     _ => 2.9f,
                 };
                 panel.SetInitialWandAttachPlacement(240f, height);
@@ -838,7 +843,8 @@ namespace TiltBrush
 
         private static bool IsMobileUpperToolsPanel(BasePanel.PanelType type) =>
             type is BasePanel.PanelType.Spline or BasePanel.PanelType.SnapSettings or
-                BasePanel.PanelType.GuideTools or BasePanel.PanelType.Lights;
+                BasePanel.PanelType.GuideTools or BasePanel.PanelType.Lights or
+                BasePanel.PanelType.SceneSettings or BasePanel.PanelType.ConstructionPlane;
 
         private static bool HasUpperToolControls =>
             SketchSurfacePanel.m_Instance?.ActiveTool is FreePaintTool or SlabSculptTool;
@@ -860,19 +866,65 @@ namespace TiltBrush
 
             var type = data.m_Panel.Type;
             if (IsMobileUpperToolsPanel(type))
-                return type == m_MobileUpperToolsPanel && (type != BasePanel.PanelType.Spline || HasUpperToolControls);
+                return type == m_MobileUpperToolsPanel &&
+                    (type != BasePanel.PanelType.Spline || HasUpperToolControls);
             return !IsMobileBrushSettingsPanel(type) || type == m_MobileBrushSettingsPanel;
         }
 
-        private void RefreshMobileDrawingPanelVisibility()
+        private void OnActiveToolChanged()
         {
-            if (m_MobileUpperToolsPanel != BasePanel.PanelType.Spline)
+            if (SketchSurfacePanel.m_Instance?.ActiveToolType == BaseTool.ToolType.AnimationEditor)
+            {
+                ShowAnimationEditorPanel();
+            }
+            else if (m_AnimationEditorPanel != null)
+            {
+                m_AnimationEditorPanel.m_RestoreFlag = false;
+                if (m_AnimationEditorPanel.m_Widget != null && m_AnimationEditorPanel.m_Widget.Showing)
+                    HidePanel(BasePanel.PanelType.AnimationEditor);
+            }
+
+            if (!m_UseMobileRampCarousel || m_MobileUpperToolsPanel != BasePanel.PanelType.Spline)
                 return;
 
             if (!HasUpperToolControls)
                 ResetMobileSlotPanel(BasePanel.PanelType.Spline);
             RefreshPanelsForAnimations();
             OrderPanes();
+        }
+
+        internal bool IsAnimationPanelBeingGrabbed =>
+            SketchControlsScript.m_Instance?.CurrentGrabWidget is PanelWidget { IsAnimationEditorWindow: true };
+
+        internal void ShowAnimationEditorPanel()
+        {
+            var data = m_AnimationEditorPanel;
+            if (SketchSurfacePanel.m_Instance?.ActiveToolType != BaseTool.ToolType.AnimationEditor ||
+                data == null || !data.AvailableInCurrentMode || data.m_Widget == null ||
+                (data.m_Widget.Showing && data.m_Panel.gameObject.activeSelf))
+                return;
+
+            data.m_Panel.m_Fixed = false;
+            data.m_Panel.VerifyStateForFloating();
+            if (!m_AnimationPanelPlaced)
+            {
+                var head = ViewpointScript.m_Instance != null ? ViewpointScript.Head : null;
+                if (head == null)
+                    return;
+                Vector3 forward = Vector3.ProjectOnPlane(head.forward, Vector3.up).normalized;
+                if (forward == Vector3.zero)
+                    forward = Vector3.forward;
+                Vector3 right = Vector3.Cross(Vector3.up, forward);
+                Vector3 aim = 0.56f * forward + 0.34f * right;
+                Vector3 offset = (aim - 0.26f * Vector3.up) * App.METERS_TO_UNITS;
+                data.m_Panel.transform.SetPositionAndRotation(head.position + offset, Quaternion.LookRotation(aim));
+                m_AnimationPanelPlaced = true;
+            }
+
+            // Reopen where the user left the window and keep its chosen size.
+            data.m_Widget.Restoring = true;
+            data.m_Widget.Show(true);
+            data.m_Widget.Restoring = false;
         }
 
         internal void SetMobileModularCoping(bool active)
@@ -2781,6 +2833,12 @@ namespace TiltBrush
 
         public void OpenPanel(BasePanel.PanelType type, TrTransform trSpawnXf, bool forced = false)
         {
+            if (type == BasePanel.PanelType.AnimationEditor)
+            {
+                ShowAnimationEditorPanel();
+                return;
+            }
+
             if (IsMobileManagedDock(type))
             {
                 TryFocusWandPanel(type);
@@ -2856,6 +2914,10 @@ namespace TiltBrush
             }
             return false;
         }
+
+        internal bool ConstructionPlaneVisible => m_UseMobileRampCarousel
+            ? m_MobileUpperToolsPanel == BasePanel.PanelType.ConstructionPlane && GazePanelsAreVisible()
+            : IsPanelOpen(BasePanel.PanelType.ConstructionPlane);
 
         public void DismissNonCorePanel(BasePanel.PanelType type)
         {

@@ -16,6 +16,57 @@ namespace TiltBrush
     public class TestSplineCurve
     {
         [Test]
+        public void MoveLaserPicksTheFirstControlPointOnItsRay()
+        {
+            var knots = new[] { TrTransform.T(Vector3.forward * 10f),
+                TrTransform.T(new Vector3(0.02f, 0f, 5f)), TrTransform.T(Vector3.back) };
+            var ray = new Ray(Vector3.zero, Vector3.forward);
+            Assert.That(FreePaintTool.FindSplineHandleOnRay(ray, knots, 0.1f, 12f, out float depth),
+                Is.EqualTo(1));
+            Assert.That(depth, Is.EqualTo(5f));
+            Assert.That(FreePaintTool.FindSplineHandleOnRay(ray, knots, 0.1f, 12f, out depth, endpointsOnly: true),
+                Is.EqualTo(0));
+            Assert.That(FreePaintTool.FindSplineHandleOnRay(ray, knots, 0.1f, 4f, out depth), Is.EqualTo(-1));
+            Assert.That(FreePaintTool.FindSplineHandleOnRay(new Ray(Vector3.up, Vector3.forward), knots,
+                0.1f, 12f, out depth), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void InsertPreviewUsesTheHullIncludingTheClosingEdge()
+        {
+            var knots = new[] { TrTransform.T(Vector3.zero), TrTransform.T(Vector3.right),
+                TrTransform.T(Vector3.right + Vector3.forward) };
+            var samples = new List<TrTransform>();
+            Assert.That(FreePaintTool.FindSplineInsertion(new Vector3(0.5f, 0.2f, 0f), knots, samples,
+                false, 0.25f, 0.01f, out float t, out Vector3 point), Is.EqualTo(1));
+            Assert.That(t, Is.EqualTo(0.5f));
+            Assert.That(point, Is.EqualTo(Vector3.right * 0.5f));
+            Assert.That(FreePaintTool.FindSplineInsertion(Vector3.zero, knots, samples,
+                false, 0.25f, 0.01f, out t, out point), Is.EqualTo(1));
+            Assert.That(point.x, Is.GreaterThan(0.01f));
+            var closingMidpoint = (Vector3.right + Vector3.forward) * 0.5f;
+            Assert.That(FreePaintTool.FindSplineInsertion(closingMidpoint, knots, samples,
+                true, 0.25f, 0.01f, out t, out point), Is.EqualTo(3));
+            Assert.That(point, Is.EqualTo(closingMidpoint));
+            Assert.That(FreePaintTool.FindSplineInsertion(Vector3.up, knots, samples,
+                true, 0.25f, 0.01f, out t, out point), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void InsertLaserPicksAHullSegmentAtADistance()
+        {
+            var knots = new[] { TrTransform.T(new Vector3(-1f, 0f, 6f)), TrTransform.T(new Vector3(1f, 0f, 6f)) };
+            var samples = new List<TrTransform>();
+            var ray = new Ray(new Vector3(0.25f, 0.09f, 0f), Vector3.forward);
+            Assert.That(FreePaintTool.FindSplineInsertion(Vector3.zero, knots, samples, false, 0.12f, 0.01f,
+                out float t, out Vector3 point, ray, 10f), Is.EqualTo(1));
+            Assert.That(t, Is.EqualTo(0.625f).Within(0.0001f));
+            Assert.That(point, Is.EqualTo(new Vector3(0.25f, 0f, 6f)));
+            Assert.That(FreePaintTool.FindSplineInsertion(Vector3.zero, knots, samples, false, 0.12f, 0.01f,
+                out _, out _, ray, 5f), Is.EqualTo(-1));
+        }
+
+        [Test]
         public void GrabbedKnotKeepsItsOrientationUntilTheControllerTurns()
         {
             Quaternion knot = Quaternion.Euler(15f, 35f, 25f);
@@ -188,7 +239,7 @@ namespace TiltBrush
                 toolType.GetField("m_SplinePreview", fields).SetValue(tool, preview);
                 var updateRay = toolType.GetMethod("UpdateSplineSelectionRay", fields);
                 var ray = new Ray(new Vector3(2f, 1f, 4f), Vector3.forward);
-                updateRay.Invoke(tool, new object[] { ray, 12f, false });
+                updateRay.Invoke(tool, new object[] { ray.origin, ray.GetPoint(12f), false });
                 var beam = preview.GetComponentInChildren<LineRenderer>(true);
                 beamMaterial = beam.sharedMaterial;
                 Assert.That(beamMaterial.shader.name, Is.EqualTo("Custom/TransitionPreviewLine"));
@@ -197,10 +248,11 @@ namespace TiltBrush
                 Assert.That(beamMaterial.color.b, Is.GreaterThan(beamMaterial.color.r));
                 Assert.That(beam.useWorldSpace, Is.True);
 
-                updateRay.Invoke(tool, new object[] { ray, 3f, true });
+                Vector3 handle = ray.GetPoint(3f) + Vector3.right * 0.03f;
+                updateRay.Invoke(tool, new object[] { ray.origin, handle, true });
                 Assert.That(beamMaterial.color.r, Is.GreaterThan(beamMaterial.color.b));
                 Assert.That(beam.GetPosition(0), Is.EqualTo(ray.origin));
-                Assert.That(beam.GetPosition(1), Is.EqualTo(ray.GetPoint(3f)));
+                Assert.That(beam.GetPosition(1), Is.EqualTo(handle));
             }
             finally
             {
@@ -361,7 +413,15 @@ namespace TiltBrush
                     m_SplineKnotCount = 0,
                     m_SplineControlPoints = null,
                     m_TransitionFinish = default,
-                    m_SlabDimensions = new SlabDimensions { WidthHalfInches = 103, GridHalfInches = 13 },
+                    m_Flags = SetStrokePassthroughCommand.WithFlag(SketchMemoryScript.StrokeFlags.None, true),
+                    m_SlabDimensions = new SlabDimensions
+                    {
+                        WidthHalfInches = 103, GridHalfInches = 13, ThicknessHalfInches = 9,
+                    },
+                    m_Construction = new ConstructionStrokeSettings
+                    {
+                        HasBase = true, BaseOffsetHalfInches = -8, SolidSlab = true, SlabEdgeCoping = 9,
+                    },
                     m_SlabSculpt = new SlabSculptData
                     {
                         Rows = 2,
@@ -375,7 +435,8 @@ namespace TiltBrush
                 var snapshots = new[]
                 {
                     new SketchWriter.AdjustedMemoryBrushStroke { strokeData = stroke, adjustedStrokeFlags = stroke.m_Flags },
-                    new SketchWriter.AdjustedMemoryBrushStroke { strokeData = ordinaryStroke }
+                    new SketchWriter.AdjustedMemoryBrushStroke
+                    { strokeData = ordinaryStroke, adjustedStrokeFlags = ordinaryStroke.m_Flags }
                 };
                 using var bytes = new MemoryStream();
                 var groupMapping = new GroupIdMapping();
@@ -397,9 +458,11 @@ namespace TiltBrush
                 Assert.That(loaded[0].m_BrushGuid, Is.EqualTo(stroke.m_BrushGuid));
                 Assert.That(loaded[0].m_Flags, Is.EqualTo(stroke.m_Flags));
                 Assert.That(loaded[0].m_TransitionFinish, Is.EqualTo(stroke.m_TransitionFinish));
+                Assert.That(SetStrokePassthroughCommand.IsEnabled(loaded[1]), Is.True);
                 Assert.That(loaded[1].m_TransitionFinish, Is.EqualTo(default(TransitionFinishSettings)));
                 Assert.That(loaded[0].m_SlabSculpt, Is.Null);
                 Assert.That(loaded[1].m_SlabDimensions, Is.EqualTo(ordinaryStroke.m_SlabDimensions));
+                Assert.That(loaded[1].m_Construction, Is.EqualTo(ordinaryStroke.m_Construction));
                 Assert.That(loaded[1].m_SlabSculpt.Rows, Is.EqualTo(2));
                 Assert.That(loaded[1].m_SlabSculpt.Columns, Is.EqualTo(3));
                 Assert.That(loaded[1].m_SlabSculpt.Heights, Is.EqualTo(ordinaryStroke.m_SlabSculpt.Heights));

@@ -20,6 +20,8 @@ namespace TiltBrush
 
         private (bool Available, bool Selected)[] m_ButtonStates;
         private bool m_ShowingSculpt;
+        private SculptSettingRow m_SculptSoftnessRow;
+        private (float Radius, int Softness)? m_DisplayedSculptSettings;
         private bool m_LoopClosed;
 
         private static FreePaintTool ActiveTool =>
@@ -37,21 +39,22 @@ namespace TiltBrush
 
             AddSculptSetting("Strength", 1, () => $"{SlabSculptTool.StrengthPercent}%",
                 step => SlabSculptTool.StrengthPercent += 5 * step);
-            AddSculptSetting("Softness", 2, () => $"{SlabSculptTool.SoftnessPercent}%",
-                step => SlabSculptTool.SoftnessPercent += 5 * step);
+            m_SculptSoftnessRow = AddSculptSetting("Softness", 2, () => $"{SlabSculptTool.SoftnessPercent}%",
+                SlabSculptTool.StepSoftness);
             AddSculptSetting("Opacity", 3, () => $"{SlabSculptTool.OpacityPercent}%",
                 step => SlabSculptTool.OpacityPercent += 5 * step);
             m_SculptRadiusRow.Bind("Radius", () => TransitionBrush.FormatFeetAndInches(SlabSculptTool.RadiusInches),
-                step => SlabSculptTool.RadiusInches += 0.5f * step);
+                SlabSculptTool.StepRadius);
             m_RaiseButton.AddClickListener(() => SetSculptDirection(false));
             m_LowerButton.AddClickListener(() => SetSculptDirection(true));
         }
 
-        private void AddSculptSetting(string label, int rowIndex, Func<string> value, Action<int> step)
+        private SculptSettingRow AddSculptSetting(string label, int rowIndex, Func<string> value, Action<int> step)
         {
             var row = Instantiate(m_SculptRadiusRow, m_SculptControls.transform);
             row.transform.localPosition = m_SculptRadiusRow.transform.localPosition - Vector3.up * (0.43f * rowIndex);
             row.Bind(label, value, step);
+            return row;
         }
 
         private void SetSculptDirection(bool lower)
@@ -77,12 +80,21 @@ namespace TiltBrush
                 m_SculptControls.SetActive(sculpt);
                 if (sculpt)
                     SetSculptDirection(SlabSculptTool.Lower);
-                m_PanelDescription = sculpt ? "Sculpt Settings" : "Curve Edit";
+                m_PanelDescription = sculpt ? "Sculpt Slab" : "Curve Edit";
                 if (m_PanelDescriptionTextMeshPro != null)
                     m_PanelDescriptionTextMeshPro.text = PanelDescription;
             }
             if (sculpt)
+            {
+                var values = (SlabSculptTool.RadiusInches, SlabSculptTool.SoftnessPercent);
+                if (m_DisplayedSculptSettings != values)
+                {
+                    m_SculptRadiusRow.RefreshValue();
+                    m_SculptSoftnessRow.RefreshValue();
+                    m_DisplayedSculptSettings = values;
+                }
                 return;
+            }
 
             var tool = ActiveTool;
             for (int i = 0; i < m_Actions.Length; i++)

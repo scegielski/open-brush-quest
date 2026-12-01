@@ -98,6 +98,66 @@ namespace TiltBrush
             return true;
         }
 
+        private bool TryRideOnLedge(RaycastHit support, Vector3 velocity, float dt)
+        {
+            if (m_GrindCooldown > 0f || m_AirTime > 0f || m_OllieTime > 0f || m_KickTurnTime > 0f ||
+                m_OllieCharge > 0f || support.normal.y < 0.64f || Vector3.Dot(velocity, support.normal) > 0.35f * RideMeter)
+                return false;
+
+            float meter = RideMeter;
+            Vector3 travel = Vector3.ProjectOnPlane(velocity, support.normal);
+            if (travel.sqrMagnitude < 0.50f * 0.50f * meter * meter)
+                return false;
+            Vector3 board = m_Body.position - support.normal * GrindHeight;
+            Vector3 leadingTruck = board + travel.normalized * (kTruckAxleOffset * meter) +
+                travel * Mathf.Min(dt, 0.024f);
+            CopingRail closest = null;
+            float closestDistance = 0f;
+            float best = 0.18f * 0.18f * meter * meter;
+            foreach (var rail in m_CopingRails)
+            {
+                if (!rail.IsObstacle || !rail.HasDeck || rail.Surface != support.collider ||
+                    rail.Bounds.SqrDistance(leadingTruck) >= best)
+                    continue;
+
+                float sample = rail.NearestDistance(leadingTruck);
+                Vector3 point = rail.Sample(sample, out var tangent);
+                Vector3 truckOffset = leadingTruck - point;
+                if (truckOffset.sqrMagnitude >= best ||
+                    !CanRollOnLedge(truckOffset, point - board, travel, tangent, meter))
+                    continue;
+
+                float boardSample = rail.NearestDistance(board);
+                if (!rail.Closed && !HasGrindRailAhead(boardSample, rail.Length,
+                        Vector3.Dot(travel, tangent), 0.23f * meter))
+                    continue;
+
+                closest = rail;
+                closestDistance = boardSample;
+                best = truckOffset.sqrMagnitude;
+            }
+            if (closest == null)
+                return false;
+
+            closest.Sample(closestDistance, out var boardTangent);
+            BeginGrind(CopingMove.FiftyFifty, closest, closestDistance, boardTangent, velocity, Vector3.zero,
+                rollOn: true);
+            return true;
+        }
+
+        internal static bool CanRollOnLedge(Vector3 truckOffset, Vector3 boardToEdge, Vector3 travel,
+            Vector3 tangent, float meter)
+        {
+            Vector3 planarTravel = Vector3.ProjectOnPlane(travel, Vector3.up);
+            Vector3 along = Vector3.ProjectOnPlane(tangent, Vector3.up).normalized;
+            Vector3 towardEdge = Vector3.ProjectOnPlane(Vector3.ProjectOnPlane(boardToEdge, Vector3.up), along).normalized;
+            return Mathf.Abs(truckOffset.y) <= 0.095f * meter &&
+                Vector3.ProjectOnPlane(truckOffset, Vector3.up).sqrMagnitude <= 0.15f * 0.15f * meter * meter &&
+                Mathf.Abs(Vector3.Dot(travel, tangent)) >= 0.50f * meter &&
+                IsShallowCopingApproach(planarTravel, along) &&
+                Vector3.Dot(planarTravel, towardEdge) >= -0.12f * meter;
+        }
+
         private bool TryRideOntoDeck(Vector3 velocity, float dt)
         {
             if (m_RampApproachTime <= 0f || m_SteeringStrength < 0.35f || Time.frameCount - m_InputFrame > 1 ||
@@ -150,7 +210,7 @@ namespace TiltBrush
         }
 
         private Quaternion DeckTransferRotation() => Quaternion.Slerp(m_DeckTransferStartRotation,
-            Quaternion.LookRotation(m_Heading, Vector3.up), Mathf.Clamp01(m_DeckTransferTime / kDeckTransferDuration));
+            Quaternion.LookRotation(m_Heading, Vector3.up), Mathf.Clamp01(RenderElapsed(m_DeckTransferTime) / kDeckTransferDuration));
 
         private void AdvanceDeckTransfer(float dt)
         {
@@ -169,6 +229,8 @@ namespace TiltBrush
             m_Body.linearVelocity = m_DeckTransferVelocity;
             m_RideNormal = Vector3.up;
             m_DeckTransferTime = 0f;
+            m_UnsupportedLandingTime = 0f;
+            PlayRideSound(m_OllieLand, 0.58f);
             m_AirCooldown = m_GrindCooldown = 0.30f;
         }
     }

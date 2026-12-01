@@ -89,10 +89,12 @@ namespace TiltBrush
         {
             foreach (var renderer in m_TrackRenderers)
             {
-                if (renderer == null || !renderer.enabled || renderer.forceRenderingOff)
+                if (renderer == null || !renderer.enabled || renderer.forceRenderingOff ||
+                    !renderer.TryGetComponent<MeshFilter>(out var filter) || filter.sharedMesh == null)
                     continue;
                 var materials = renderer.sharedMaterials;
-                for (int i = 0; i < materials.Length; ++i)
+                int submeshes = Mathf.Min(materials.Length, filter.sharedMesh.subMeshCount);
+                for (int i = 0; i < submeshes; ++i)
                     m_XRayTrack.Add((renderer, i, m_RampPassthroughMaterial != null &&
                         materials[i] == m_RampPassthroughMaterial));
             }
@@ -230,6 +232,8 @@ namespace TiltBrush
             m_XRayMaterials.Clear();
             m_XRayRider.Clear();
             m_XRayTrack.Clear();
+            foreach (var overlay in m_XRayOverlays)
+                Destroy(overlay.gameObject);
             m_XRayOverlays.Clear();
         }
     }

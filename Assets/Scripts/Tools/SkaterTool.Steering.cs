@@ -45,8 +45,18 @@ namespace TiltBrush
 
         internal static float BoardLocalLean(float lean, bool fakie) => fakie ? -lean : lean;
 
-        internal static float RollingBoardBank(float lean, float speedMeters, bool fakie) =>
-            -BoardLocalLean(lean, fakie) * Mathf.Lerp(0f, 23f, Mathf.InverseLerp(0.25f, 4.2f, speedMeters));
+        internal static float RollingTurnDemand(float steeringAngle, float stickStrength) =>
+            Mathf.Clamp(steeringAngle / 24f, -1f, 1f) * stickStrength;
+
+        internal static float RollingBoardBank(float turn, float speedMeters, bool fakie) =>
+            -BoardLocalLean(turn, fakie) * 32f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.06f, 0.56f, speedMeters));
+
+        internal static float UpdateRollingBoardBank(float current, float target, float dt)
+        {
+            // Hold the carve through the last part of a turn, but respond quickly when it reverses.
+            float rate = Mathf.Abs(target) < Mathf.Abs(current) && current * target >= 0f ? 4.2f : 16f;
+            return Mathf.Lerp(current, target, 1f - Mathf.Exp(-rate * dt));
+        }
 
         private void ReadSteering()
         {

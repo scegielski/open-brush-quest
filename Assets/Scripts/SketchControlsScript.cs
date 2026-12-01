@@ -774,7 +774,15 @@ namespace TiltBrush
         public bool IsUserGrabbingWorldWithBrushHand() { return m_GrabBrush.grabbingWorld; }
         public bool IsUserTransformingWorld() { return m_GrabWand.grabbingWorld && m_GrabBrush.grabbingWorld; }
 
+        private InputManager.ControllerName? m_BuildPlaneGrip;
+        private float m_BuildPlaneGripStartY;
+        private int m_BuildPlaneStartOffset;
+
         public bool GridCalibrationActive { get; private set; }
+        internal bool BuildPlanePlacementActive { get; private set; }
+        internal int? BuildPlaneDragOffsetHalfInches { get; private set; }
+        internal bool CanPositionBuildPlane => !GridCalibrationActive &&
+            InputManager.m_Instance?.AllowVrControllers == true && App.Instance != null && App.Scene.CanEditFloorHeight;
         public bool CanCalibrateGrid => IsWorldCalibrationLocked && InputManager.m_Instance.AllowVrControllers &&
             App.Instance.IsInStateThatAllowsPainting();
         internal bool IsWorldCalibrationLocked => m_QuestCalibrationEnabled && !m_ViewOnly &&
@@ -816,6 +824,19 @@ namespace TiltBrush
             EatGazeObjectInput();
         }
 
+        internal void SetBuildPlanePlacement(bool active)
+        {
+            if (active == BuildPlanePlacementActive || (active && !CanPositionBuildPlane))
+                return;
+
+            BuildPlanePlacementActive = active;
+            m_BuildPlaneGrip = null;
+            BuildPlaneDragOffsetHalfInches = null;
+            EatGrabInput();
+            EatGazeObjectInput();
+            SelectionManager.m_Instance?.UpdateSnapGridVisualization();
+        }
+
         private static TrTransform CalibratedPose(TrTransform pose) =>
             TrTransform.TRS(pose.translation, Quaternion.Euler(0f, pose.rotation.eulerAngles.y, 0f), pose.scale);
 
@@ -851,12 +872,14 @@ namespace TiltBrush
                 m_PanelManager.GetAllPanels()[m_CurrentGazeObject].m_Panel == panel;
         }
 
-        internal bool IsBrushPointingAtPanel()
+        internal bool IsBrushPointingAtPanel() => IsControllerPointingAtPanel(InputManager.ControllerName.Brush);
+
+        internal bool IsControllerPointingAtPanel(InputManager.ControllerName controller)
         {
             return m_GazeResults != null &&
                 m_CurrentGazeObject >= 0 && m_CurrentGazeObject < m_GazeResults.Length &&
                 m_GazeResults[m_CurrentGazeObject].m_HitWithController &&
-                m_GazeResults[m_CurrentGazeObject].m_ControllerName == InputManager.ControllerName.Brush;
+                m_GazeResults[m_CurrentGazeObject].m_ControllerName == controller;
         }
 
         public SaveIconTool GetSaveIconTool()
@@ -1144,6 +1167,8 @@ namespace TiltBrush
                 GridCalibrationActive = false;
                 EatGrabInput();
             }
+            if (BuildPlanePlacementActive && !CanPositionBuildPlane)
+                SetBuildPlanePlacement(false);
             if (IsWorldCalibrationLocked && IsViewOnlyNavigationTool(m_SketchSurfacePanel.ActiveToolType))
                 m_SketchSurfacePanel.EnableDefaultTool();
 
@@ -1163,7 +1188,7 @@ namespace TiltBrush
         public bool IsFreepaintToolReady()
         {
             return
-                !GridCalibrationActive &&
+                !GridCalibrationActive && !BuildPlanePlacementActive &&
                 !m_PinCushion.IsShowing() &&
                 !PointerManager.m_Instance.IsStraightEdgeProxyActive() &&
                 !InputManager.m_Instance.ControllersAreSwapping() &&
@@ -1231,6 +1256,10 @@ namespace TiltBrush
                         {
                             UpdateActiveGazeObject();
                         }
+
+                        // Keep controller shortcuts responsive while working with the animation panel.
+                        if (m_SketchSurfacePanel.ActiveToolType == BaseTool.ToolType.AnimationEditor)
+                            m_SketchSurfacePanel.UpdateCurrentTool();
 
                         // Allow for standard input (like Undo / Redo) even when gazing at a panel.
                         if (m_CurrentInputState == InputState.Standard)
@@ -1309,7 +1338,7 @@ namespace TiltBrush
                             PointerManager.m_Instance.SetMainPointerPositionAndForward(vPointerPos, vPointerForward);
                         }
 
-                        m_SketchSurfacePanel.AllowDrawing(!GridCalibrationActive &&
+                        m_SketchSurfacePanel.AllowDrawing(!GridCalibrationActive && !BuildPlanePlacementActive &&
                             m_InputStateConfigs[(int)m_CurrentInputState].m_AllowDrawing);
                         m_SketchSurfacePanel.UpdateCurrentTool();
 
@@ -1537,7 +1566,7 @@ namespace TiltBrush
             // Don't allow controller swap in first run intro.
             // Don't allow controller swap if we're grabbing a widget.
             // Don't allow controller swap if a Logitech pen is present.
-            if (!GridCalibrationActive && !TutorialManager.m_Instance.TutorialActive() &&
+            if (!GridCalibrationActive && !BuildPlanePlacementActive && !TutorialManager.m_Instance.TutorialActive() &&
                 m_GrabWidgetState == GrabWidgetState.None &&
                 !App.VrSdk.VrControls.LogitechPenIsPresent())
             {
@@ -1967,14 +1996,16 @@ namespace TiltBrush
             // index-tip aim pose to the stable palm grab pose, so GPU proximity
             // may briefly be stale or missing. Keep that exact panel eligible.
             PanelWidget touchedRightHandPanel;
+            bool animationPanelOnly = m_SketchSurfacePanel.ActiveToolType == BaseTool.ToolType.AnimationEditor;
             bool rightHandPanelAvailable =
-                AndroidXRHandBridge.TryGetRightHandPanelGrabTarget(
-                    out touchedRightHandPanel);
+                AndroidXRHandBridge.TryGetRightHandPanelGrabTarget(out touchedRightHandPanel) &&
+                CanUseWidgetGrabTarget(touchedRightHandPanel, animationPanelOnly);
 
             //certain tools don't allow us to mess with widgets
             // A touched panel may take priority over a stale right-hand world-
             // grab flag. Never override the left-hand world/two-hand swim route.
-            bool bWidgetManipOK = !GridCalibrationActive && m_SketchSurfacePanel.DoesCurrentToolAllowWidgetManipulation() &&
+            bool bWidgetManipOK = !GridCalibrationActive && !BuildPlanePlacementActive &&
+                (animationPanelOnly || m_SketchSurfacePanel.DoesCurrentToolAllowWidgetManipulation()) &&
                 !m_GrabWand.grabbingWorld &&
                 (!m_GrabBrush.grabbingWorld || rightHandPanelAvailable) &&
                 (IsGrabWorldStateStable() || rightHandPanelAvailable) &&
@@ -2002,13 +2033,12 @@ namespace TiltBrush
                 }
                 else if (m_CurrentGrabIntersectionState == GrabIntersectionState.ReadBrush)
                 {
-                    m_BackupBrushGrabData = GetBestWidget(brushBests, m_BrushResults);
+                    m_BackupBrushGrabData = GetBestWidget(brushBests, m_BrushResults, animationPanelOnly);
                 }
 
                 // Cached candidates can survive several frames between GPU result reads.
                 if (m_BackupBrushGrabData != null &&
-                    (m_BackupBrushGrabData.m_WidgetScript == null ||
-                     !m_BackupBrushGrabData.m_WidgetScript.gameObject.activeInHierarchy))
+                    !CanUseWidgetGrabTarget(m_BackupBrushGrabData.m_WidgetScript, animationPanelOnly))
                 {
                     m_BackupBrushGrabData = null;
                 }
@@ -2063,12 +2093,11 @@ namespace TiltBrush
                 }
                 else if (m_CurrentGrabIntersectionState == GrabIntersectionState.ReadWand)
                 {
-                    m_BackupWandGrabData = GetBestWidget(wandBests, m_WandResults);
+                    m_BackupWandGrabData = GetBestWidget(wandBests, m_WandResults, animationPanelOnly);
                 }
 
                 if (m_BackupWandGrabData != null &&
-                    (m_BackupWandGrabData.m_WidgetScript == null ||
-                     !m_BackupWandGrabData.m_WidgetScript.gameObject.activeInHierarchy))
+                    !CanUseWidgetGrabTarget(m_BackupWandGrabData.m_WidgetScript, animationPanelOnly))
                 {
                     m_BackupWandGrabData = null;
                 }
@@ -2368,7 +2397,12 @@ namespace TiltBrush
             {
                 // Scale along a single axis
                 float deltaScale;
-                if (App.Config.m_AxisManipulationIsResize)
+                var animationWindow = m_CurrentGrabWidget as PanelWidget;
+                bool resizeAnimationWindow = animationWindow is { IsAnimationEditorWindow: true };
+                if (resizeAnimationWindow)
+                    vSizeRange = animationWindow.GetWindowAxisSizeRange(axis);
+
+                if (resizeAnimationWindow || App.Config.m_AxisManipulationIsResize)
                 {
                     newWidgetXf = MathUtils.TwoPointObjectTransformationAxisResize(
                         axisDirection, axisExtent,
@@ -2629,8 +2663,12 @@ namespace TiltBrush
             }
         }
 
+        private static bool CanUseWidgetGrabTarget(GrabWidget widget, bool animationPanelOnly) =>
+            widget != null && widget.gameObject.activeInHierarchy &&
+            (!animationPanelOnly || widget is PanelWidget { IsAnimationEditorWindow: true });
+
         GrabWidgetData GetBestWidget(List<GrabWidgetData> candidates,
-                                     Queue<GpuIntersectionResult> resultQueue)
+                                     Queue<GpuIntersectionResult> resultQueue, bool animationPanelOnly)
         {
             // Discard futures that are too old.
             while (resultQueue.Count > 0)
@@ -2689,7 +2727,7 @@ namespace TiltBrush
                 var candidate = candidates[i];
                 if (!candidate.m_NearController) continue;
                 // Check at consumption time as GPU results can predate a layer being hidden.
-                if (!candidate.m_WidgetScript.gameObject.activeInHierarchy) continue;
+                if (!CanUseWidgetGrabTarget(candidate.m_WidgetScript, animationPanelOnly)) continue;
 
                 if (LayerScopedWidgetIsOnInactiveLayer(candidate.m_WidgetScript)) continue;
 
@@ -2820,6 +2858,11 @@ namespace TiltBrush
 
         void UpdateGrab_World()
         {
+            if (BuildPlanePlacementActive)
+            {
+                UpdateBuildPlaneGrab();
+                return;
+            }
             if (IsWorldCalibrationLocked)
             {
                 UpdateGridCalibrationGrab();
@@ -3044,6 +3087,63 @@ namespace TiltBrush
 
             UpdateWorldSkyboxRotation();
             m_AllowWorldTransformLastFrame = bAllowWorldTransform;
+        }
+
+        private void UpdateBuildPlaneGrab()
+        {
+            var input = InputManager.m_Instance;
+            if (!CanPositionBuildPlane || input.ControllersAreSwapping())
+            {
+                SetBuildPlanePlacement(false);
+                return;
+            }
+
+            if (!m_BuildPlaneGrip.HasValue)
+            {
+                InputManager.ControllerName? hand = null;
+                if (!m_GrabBrush.eatInput && InputManager.Brush.IsTrackedObjectValid && InputManager.Brush.GetControllerGrip())
+                    hand = InputManager.ControllerName.Brush;
+                else if (!m_GrabWand.eatInput && InputManager.Wand.IsTrackedObjectValid && InputManager.Wand.GetControllerGrip())
+                    hand = InputManager.ControllerName.Wand;
+                if (hand.HasValue)
+                {
+                    m_BuildPlaneGrip = hand;
+                    m_BuildPlaneGripStartY = App.Scene.Pose.inverse.MultiplyPoint(input.GetControllerPosition(hand.Value)).y;
+                    m_BuildPlaneStartOffset = App.Scene.ConstructionPlaneOffsetHalfInches;
+                    BuildPlaneDragOffsetHalfInches = m_BuildPlaneStartOffset;
+                }
+                return;
+            }
+
+            var activeHand = m_BuildPlaneGrip.Value;
+            var controller = activeHand == InputManager.ControllerName.Brush ? InputManager.Brush : InputManager.Wand;
+            if (!controller.IsTrackedObjectValid || m_BuildPlaneStartOffset != App.Scene.ConstructionPlaneOffsetHalfInches)
+            {
+                m_BuildPlaneGrip = null;
+                BuildPlaneDragOffsetHalfInches = null;
+                EatGrabInput();
+                return;
+            }
+            if (controller.GetControllerGrip())
+            {
+                float y = App.Scene.Pose.inverse.MultiplyPoint(input.GetControllerPosition(activeHand)).y;
+                BuildPlaneDragOffsetHalfInches = BuildPlaneOffsetAfterDrag(m_BuildPlaneStartOffset, m_BuildPlaneGripStartY, y);
+                return;
+            }
+
+            if (BuildPlaneDragOffsetHalfInches.HasValue)
+                App.Scene.SetConstructionPlane(BuildPlaneDragOffsetHalfInches.Value);
+            m_BuildPlaneGrip = null;
+            BuildPlaneDragOffsetHalfInches = null;
+            EatGrabInput();
+        }
+
+        internal static int BuildPlaneOffsetAfterDrag(int startOffset, float startY, float endY)
+        {
+            double steps = Math.Round(((double)endY - startY) / SceneScript.BuildPlaneUnitsPerStep);
+            if (!double.IsFinite(steps))
+                return startOffset;
+            return (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, startOffset + steps));
         }
 
         private void UpdateGridCalibrationGrab()
@@ -4750,6 +4850,7 @@ namespace TiltBrush
 
         public void LoadSketch(SceneFileInfo fileInfo, bool quickload = false)
         {
+            SetBuildPlanePlacement(false);
             SetGridCalibration(false);
             LightsControlScript.m_Instance.DiscoMode = false;
             m_WidgetManager.FollowingPath = false;
@@ -5677,7 +5778,10 @@ namespace TiltBrush
         public void ViewOnly(bool active)
         {
             if (active)
+            {
+                SetBuildPlanePlacement(false);
                 SetGridCalibration(false);
+            }
             m_ViewOnly = active;
             if (active)
             {
@@ -5811,12 +5915,14 @@ namespace TiltBrush
 
         public void NewSketch(bool fade)
         {
+            SetBuildPlanePlacement(false);
             SetGridCalibration(false);
             bool keepSceneTransform = m_DisableWorldGrabbing && !IsWorldCalibrationLocked;
             LightsControlScript.m_Instance.DiscoMode = false;
             m_WidgetManager.FollowingPath = false;
             SketchMemoryScript.m_Instance.ClearMemory();
             App.Scene.RestoreFloorHeight(0);
+            App.Scene.RestoreConstructionPlane(0);
             App.Scene.RestoreSceneScale(SceneScript.DefaultSceneScaleTenths);
             ControllerConsoleScript.m_Instance.AddNewLine("Sketch Cleared");
             ResetGrabbedPose(
@@ -6022,6 +6128,7 @@ namespace TiltBrush
             if (SceneSettings.m_Instance.IsTransitioning) { return false; }
             return SketchMemoryScript.m_Instance.HasVisibleObjects() ||
                 App.Scene.FloorHeightHalfInches != 0 || App.Scene.HasFloorHeightEdits ||
+                App.Scene.ConstructionPlaneOffsetHalfInches != 0 || App.Scene.HasConstructionPlaneEdits ||
                 App.Scene.SceneScaleTenths != SceneScript.DefaultSceneScaleTenths || App.Scene.HasSceneScaleEdits ||
                 SceneSettings.m_Instance.EnvironmentChanged ||
                 LightsControlScript.m_Instance.LightsChanged ||

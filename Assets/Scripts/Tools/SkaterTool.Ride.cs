@@ -42,6 +42,7 @@ namespace TiltBrush
             public readonly Bounds Bounds;
             public readonly bool Closed;
             public bool Steel;
+            public bool IsObstacle;
             public bool HasDeck;
             public int TileRows;
             public float TileStartBelowLip;
@@ -110,7 +111,7 @@ namespace TiltBrush
         private float m_GrindDistance;
         private float m_GrindVelocity;
         private float m_GrindTime;
-        private const float kRollOnGrindDuration = 0.16f;
+        private const float kRollOnGrindDuration = 0.30f;
         private bool m_GrindRollOn;
         private Vector3 m_RollOnStart;
         private Vector3 m_RollOnRailStart;
@@ -150,6 +151,21 @@ namespace TiltBrush
 
             Vector3[] positions;
             List<Vector3> faceDirections = null;
+            var obstacle = ObstacleBrush.ShapeFor(brush);
+            if (obstacle != ObstacleBrush.Shape.None)
+            {
+                if (!ObstacleBrush.HasGrindEdge(obstacle))
+                    return;
+                positions = new Vector3[samples.Length];
+                for (int i = 0; i < samples.Length; ++i)
+                    positions[i] = canvas.TransformPoint(samples[i].m_Pos);
+                m_CopingRails.Add(new CopingRail(positions)
+                {
+                    IsObstacle = true, Steel = obstacle != ObstacleBrush.Shape.PoolLedge, Surface = surface,
+                    HasDeck = obstacle != ObstacleBrush.Shape.Rail,
+                });
+                return;
+            }
             if (modular)
             {
                 positions = ModularCopingBrush.GetGrindPath(stroke);
@@ -202,14 +218,15 @@ namespace TiltBrush
         }
 
         private bool FindRail(Vector3 position, Vector3 velocity, CopingRail excluded,
-            out CopingRail bestRail, out float bestDistance, out float bestVelocity)
+            out CopingRail bestRail, out float bestDistance, out float bestVelocity, bool obstacles = false,
+            float landingStep = 0f)
         {
             bestRail = null;
             bestDistance = bestVelocity = 0f;
             float bestScore = GrindRange * GrindRange;
             foreach (var rail in m_CopingRails)
             {
-                if (rail == excluded || rail.Bounds.SqrDistance(position) > bestScore)
+                if (rail == excluded || rail.IsObstacle != obstacles || rail.Bounds.SqrDistance(position) > bestScore)
                     continue;
                 for (int i = 1; i < rail.Points.Length; ++i)
                 {
@@ -225,18 +242,55 @@ namespace TiltBrush
                             Vector3.ProjectOnPlane(direction, Vector3.up)))
                         continue;
                     float along = Mathf.Clamp(Vector3.Dot(position - start, direction), 0f, length);
+                    float distance = rail.Distances[i - 1] + along;
+                    if (rail.IsObstacle && !rail.Closed &&
+                        !HasGrindRailAhead(distance, rail.Length, alongSpeed, 0.08f * RideMeter))
+                        continue;
                     Vector3 offset = position - (start + direction * along);
+                    if (rail.IsObstacle && excluded != null &&
+                        Vector3.Dot(offset, direction * Mathf.Sign(alongSpeed)) > 0.04f * RideMeter)
+                        continue;
                     float score = offset.sqrMagnitude;
                     if (offset.y < -0.08f * RideMeter || score >= bestScore)
+                        continue;
+                    if (landingStep > 0f && !CanLandOnGrindEdge(offset, velocity.y * landingStep, RideMeter))
                         continue;
 
                     bestScore = score;
                     bestRail = rail;
-                    bestDistance = rail.Distances[i - 1] + along;
+                    bestDistance = distance;
                     bestVelocity = alongSpeed;
                 }
             }
             return bestRail != null;
+        }
+
+        internal static bool HasGrindRailAhead(float distance, float length, float signedSpeed, float clearance) =>
+            (signedSpeed > 0f ? length - distance : distance) >= clearance;
+
+        internal static Vector3 GrindFacing(Vector3 tangent, float signedSpeed, bool fakie) =>
+            tangent * (Mathf.Sign(signedSpeed) * (fakie ? -1f : 1f));
+
+        internal static bool CanLandOnGrindEdge(Vector3 offset, float verticalStep, float meter) =>
+            verticalStep <= 0f && offset.y >= -0.035f * meter &&
+            offset.y + verticalStep <= 0.05f * meter &&
+            offset.x * offset.x + offset.z * offset.z <= 0.14f * 0.14f * meter * meter;
+
+        private bool TryLandObstacleGrind(Vector3 velocity, float dt)
+        {
+            if (m_GrindCooldown > 0f || m_OllieTime < 0.12f || velocity.y > 0f)
+                return false;
+            Vector3 contact = m_Body.position - Vector3.up * GrindHeight +
+                Vector3.ProjectOnPlane(velocity, Vector3.up) * (0.5f * dt);
+            if (!FindRail(contact, velocity, null, out var rail, out float distance, out _, obstacles: true,
+                    landingStep: dt))
+                return false;
+
+            rail.Sample(distance, out var tangent);
+            ResetOllie();
+            m_UnsupportedLandingTime = 0f;
+            BeginGrind(CopingMove.FiftyFifty, rail, distance, tangent, velocity, Vector3.zero, rollOn: true);
+            return true;
         }
 
         private void BeginGrind(CopingMove move, CopingRail rail, float distance, Vector3 tangent,
@@ -244,12 +298,7 @@ namespace TiltBrush
         {
             m_GrindRail = rail;
             m_GrindRollOn = rollOn;
-            if (rollOn)
-            {
-                m_RollOnStart = m_Body.position;
-                m_RollOnRailStart = rail.Sample(distance, out _);
-                m_RollOnRotation = m_Model != null ? m_Model.rotation : Quaternion.LookRotation(m_Heading);
-            }
+            CaptureGrindEntry(rail.Sample(distance, out _));
             m_GrindDistance = distance;
             m_GrindMove = move;
             m_GrindVelocity = Vector3.Dot(velocity, tangent);
@@ -269,7 +318,8 @@ namespace TiltBrush
             }
             if (move == CopingMove.FiftyFifty && Mathf.Abs(m_GrindVelocity) < 0.65f * RideMeter)
             {
-                Vector3 preferred = m_DesiredTravel == Vector3.zero ? m_Heading : m_DesiredTravel;
+                Vector3 preferred = m_DesiredTravel == Vector3.zero ?
+                    (m_RidingFakie ? -m_Heading : m_Heading) : m_DesiredTravel;
                 float direction = rollOn && m_GrindVelocity != 0f ? Mathf.Sign(m_GrindVelocity)
                     : Mathf.Sign(Vector3.Dot(preferred, tangent));
                 m_GrindVelocity = direction *
@@ -284,10 +334,18 @@ namespace TiltBrush
             AdvanceGrind(0f);
         }
 
+        private void CaptureGrindEntry(Vector3 railPoint)
+        {
+            m_RollOnStart = m_Body.position;
+            m_RollOnRailStart = railPoint;
+            m_RollOnRotation = m_Model != null ? m_Model.rotation : Quaternion.LookRotation(m_Heading);
+        }
+
         private void AdvanceGrind(float dt)
         {
             if (m_GrindMove == CopingMove.SlashGrind && m_FiftyFiftyRequest > 0f)
             {
+                CaptureGrindEntry(m_GrindRail.Sample(m_GrindDistance, out _));
                 m_GrindMove = CopingMove.FiftyFifty;
                 m_FiftyFiftyRequest = m_GrindTime = 0f;
             }
@@ -312,9 +370,9 @@ namespace TiltBrush
             {
                 position = m_GrindRail.Sample(Mathf.Clamp(next, 0f, m_GrindRail.Length), out tangent);
                 if (!FindRail(position, tangent * m_GrindVelocity, m_GrindRail,
-                    out var nextRail, out next, out var nextVelocity))
+                    out var nextRail, out next, out var nextVelocity, obstacles: m_GrindRail.IsObstacle))
                 {
-                    ExitGrind(position, tangent, 0f);
+                    ExitGrind(position, tangent, 0f, railEnd: true);
                     return;
                 }
                 m_GrindRail = nextRail;
@@ -322,7 +380,8 @@ namespace TiltBrush
             }
 
             bool timedSlash = m_GrindMove == CopingMove.SlashGrind && m_GrindTime >= m_SlashGrindDuration;
-            if ((m_OllieCharge <= 0f && (timedSlash || (m_GrindTime > (m_GrindRollOn ? kRollOnGrindDuration : 0.10f) && Mathf.Abs(m_Steering) > 0.8f))) ||
+            float steerReleaseTime = m_GrindRollOn ? 0.16f : 0.10f;
+            if ((m_OllieCharge <= 0f && (timedSlash || (m_GrindTime > steerReleaseTime && Mathf.Abs(m_Steering) > 0.8f))) ||
                 Mathf.Abs(m_GrindVelocity) < 0.35f * RideMeter)
             {
                 ExitGrind(position, tangent, m_Steering);
@@ -339,30 +398,41 @@ namespace TiltBrush
                 m_Heading = crossRail * m_BoardslideHeadingSign;
             }
             else
-                m_Heading = alongRail * Mathf.Sign(m_GrindVelocity);
+                m_Heading = GrindFacing(alongRail, m_GrindVelocity, m_RidingFakie);
             if (m_GrindMove == CopingMove.SlashGrind)
-                m_Body.MovePosition(SlashGrindBoardCenter(position, GrindRotation(), RideMeter));
+                m_Body.MovePosition(BlendGrindPosition(position,
+                    SlashGrindBoardCenter(position, GrindTargetRotation(), RideMeter, m_RidingFakie)));
             else if (boardslide)
-                m_Body.MovePosition(position - GrindRotation() * (Vector3.up * (kBoardSlideContactHeight * RideMeter)));
+                m_Body.MovePosition(BlendGrindPosition(position,
+                    position - GrindTargetRotation() * (Vector3.up * (kBoardSlideContactHeight * RideMeter))));
             else
             {
-                Vector3 center = m_GrindRollOn ? RollOnGrindPosition(position) : position + Vector3.up * GrindHeight;
-                center += FiveOTailPivot(m_Heading, m_FiveOPitch, RideMeter) * (m_GrindRollOn ? RollOnGrindBlend : 1f);
+                var baseRotation = GrindAlignment();
+                Vector3 center = RollOnGrindPosition(position);
+                center += baseRotation * FiveOTailPivot(Vector3.forward, m_FiveOPitch, RideMeter, m_RidingFakie) *
+                    RollOnGrindBlend;
                 m_Body.MovePosition(center);
             }
             m_RollingSpeed = 0f;
         }
 
         private float RollOnGrindBlend =>
-            Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(m_GrindTime / kRollOnGrindDuration));
+            Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(RenderElapsed(m_GrindTime) / kRollOnGrindDuration));
 
-        private Vector3 RollOnGrindPosition(Vector3 railPoint) =>
-            Vector3.Lerp(m_RollOnStart + railPoint - m_RollOnRailStart,
-                railPoint + Vector3.up * GrindHeight, RollOnGrindBlend);
+        private Vector3 RollOnGrindPosition(Vector3 railPoint)
+        {
+            Vector3 up = m_GrindRail?.IsObstacle == true ? GrindAlignment() * Vector3.up : Vector3.up;
+            return BlendGrindPosition(railPoint, railPoint + up * GrindHeight);
+        }
 
-        private void ExitGrind(Vector3 position, Vector3 tangent, float steer)
+        private Vector3 BlendGrindPosition(Vector3 railPoint, Vector3 target) =>
+            Vector3.Lerp(m_RollOnStart + railPoint - m_RollOnRailStart, target, RollOnGrindBlend);
+
+        private void ExitGrind(Vector3 position, Vector3 tangent, float steer, bool railEnd = false)
         {
             Vector3 forward = Vector3.ProjectOnPlane(tangent * Mathf.Sign(m_GrindVelocity), Vector3.up).normalized;
+            if (forward == Vector3.zero)
+                forward = m_RidingFakie ? -m_Heading : m_Heading;
             Vector3 inward = m_GrindRail.Inward(m_GrindDistance);
             Vector3 lateral = Vector3.Cross(Vector3.up, forward);
             if (m_GrindMove == CopingMove.Boardslide && inward == Vector3.zero)
@@ -375,9 +445,12 @@ namespace TiltBrush
             Vector3 direction = Quaternion.AngleAxis(angle, Vector3.up) * forward;
             bool intoRamp = inward != Vector3.zero && Mathf.Abs(angle) > 12f && Vector3.Dot(direction, inward) > 0.04f;
             m_Body.isKinematic = false;
+            if (railEnd && m_GrindRail.IsObstacle)
+                position += direction * (0.14f * RideMeter);
             m_Body.position = position + Vector3.up * (WheelRadius + 0.055f * RideMeter);
             m_Body.linearVelocity = direction * Mathf.Abs(m_GrindVelocity) + Vector3.up * (Mathf.Abs(steer) * 0.35f * RideMeter);
-            m_Heading = direction;
+            m_Heading = m_RidingFakie ? -direction : direction;
+            OrientRiderCollision(Quaternion.LookRotation(m_Heading, Vector3.up));
             if (intoRamp && m_GrindRail.Surface != null)
                 ReenterFromGrind(position, inward, direction, Mathf.Abs(m_GrindVelocity), m_GrindRail.Surface);
             m_GrindRail = null;
@@ -389,16 +462,28 @@ namespace TiltBrush
                 wanted.sqrMagnitude < 0.01f ? steer * 78f :
                 Mathf.Clamp(Vector3.SignedAngle(forward, wanted, Vector3.up), -82f, 82f);
 
-        private Quaternion GrindRotation()
+        private Quaternion GrindRotation() =>
+            Quaternion.Slerp(m_RollOnRotation, GrindTargetRotation(), RollOnGrindBlend);
+
+        private Quaternion GrindTargetRotation()
         {
             if (m_GrindMove == CopingMove.Boardslide)
-                return Quaternion.Slerp(m_BoardslideStart, BoardslideRotation(m_Heading),
-                    Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(m_GrindTime / 0.16f)));
+                return BoardslideRotation(m_Heading);
             Vector3 inward = m_GrindMove == CopingMove.SlashGrind ? m_GrindRail.Inward(m_GrindDistance) : Vector3.zero;
             if (inward != Vector3.zero)
-                return SlashGrindRotation(m_Heading, inward, m_SlashControl);
-            Quaternion target = Quaternion.LookRotation(m_Heading) * Quaternion.Euler(-m_FiveOPitch, 0f, 0f);
-            return m_GrindRollOn ? Quaternion.Slerp(m_RollOnRotation, target, RollOnGrindBlend) : target;
+            {
+                Quaternion regular = SlashGrindRotation(m_RidingFakie ? -m_Heading : m_Heading, inward, m_SlashControl);
+                return m_RidingFakie ? regular * Quaternion.Euler(0f, 180f, 0f) : regular;
+            }
+            return GrindAlignment() * Quaternion.Euler(m_RidingFakie ? m_FiveOPitch : -m_FiveOPitch, 0f, 0f);
+        }
+
+        private Quaternion GrindAlignment()
+        {
+            if (!m_GrindRail.IsObstacle)
+                return Quaternion.LookRotation(m_Heading);
+            m_GrindRail.Sample(m_GrindDistance, out var tangent);
+            return Quaternion.LookRotation(GrindFacing(tangent, m_GrindVelocity, m_RidingFakie), Vector3.up);
         }
 
         internal static float SlashGrindDuration(float speedMetersPerSecond) =>
@@ -407,13 +492,13 @@ namespace TiltBrush
         internal static float FiveOPitchForStick(Vector3 stickWorld, Vector3 travelHeading) =>
             25f * Mathf.InverseLerp(0.16f, 1f, Vector3.Dot(stickWorld, -travelHeading));
 
-        internal static Vector3 FiveOTailPivot(Vector3 heading, float pitch, float meter)
+        internal static Vector3 FiveOTailPivot(Vector3 heading, float pitch, float meter, bool fakie = false)
         {
             if (pitch <= 0f)
                 return Vector3.zero;
             Quaternion facing = Quaternion.LookRotation(heading, Vector3.up);
-            Vector3 r = kRearTruckContact * meter;
-            return facing * (r - Quaternion.Euler(-pitch, 0f, 0f) * r);
+            Vector3 r = GrindTrailingTruck(fakie) * meter;
+            return facing * (r - Quaternion.Euler(fakie ? pitch : -pitch, 0f, 0f) * r);
         }
 
         private void ReenterFromGrind(Vector3 lip, Vector3 inward, Vector3 direction, float speed, Collider surface)
@@ -436,13 +521,9 @@ namespace TiltBrush
             m_Body.position = position;
             m_Body.linearVelocity = tangent * (across * speed * 0.70f) +
                 downhill * Mathf.Max(0.95f * meter, speed * Mathf.Lerp(0.58f, 1f, intoBowl));
-            m_Heading = inward;
-            m_RidingFakie = false;
+            m_Heading = m_RidingFakie ? -inward : inward;
             SetDropFace(surface, normal);
-            var rotation = Quaternion.LookRotation(downhill, normal);
-            if (m_Model != null)
-                m_Model.rotation = rotation;
-            OrientRiderCollision(rotation);
+            OrientRiderCollision(Quaternion.LookRotation(m_RidingFakie ? -downhill : downhill, normal));
         }
 
         internal static float SmithAmount(Vector2 stick) => Mathf.Max(0f, Mathf.Max(-stick.x, -stick.y)) * (1f - Mathf.Max(0f, stick.y));
@@ -457,8 +538,11 @@ namespace TiltBrush
             return Quaternion.LookRotation(forward, up) * Quaternion.Euler(32f * smith, 0f, 0f);
         }
 
-        internal static Vector3 SlashGrindBoardCenter(Vector3 rearTruck, Quaternion rotation, float meter) =>
-            rearTruck - rotation * (kRearTruckContact * meter);
+        private static Vector3 GrindTrailingTruck(bool fakie) =>
+            fakie ? new Vector3(0f, kRearTruckContact.y, -kRearTruckContact.z) : kRearTruckContact;
+
+        internal static Vector3 SlashGrindBoardCenter(Vector3 rearTruck, Quaternion rotation, float meter, bool fakie = false) =>
+            rearTruck - rotation * (GrindTrailingTruck(fakie) * meter);
 
         internal static Quaternion BoardslideRotation(Vector3 towardBowl) =>
             Quaternion.LookRotation(towardBowl) * Quaternion.Euler(33f, 0f, 0f);

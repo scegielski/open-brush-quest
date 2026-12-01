@@ -550,6 +550,7 @@ namespace TiltBrush
             if (error == null && !selectedOnly)
             {
                 App.Scene.MarkFloorHeightSaved(snapshot.FloorHeightHalfInches);
+                App.Scene.MarkConstructionPlaneSaved(snapshot.ConstructionPlaneOffsetHalfInches);
                 App.Scene.MarkSceneScaleSaved(snapshot.SceneScaleTenths);
                 SketchMemoryScript.m_Instance.SetLastOperationStackCount(
                     snapshot.UnrecordedChangesRevision);
@@ -829,6 +830,7 @@ namespace TiltBrush
                 if (!bAdditive)
                 {
                     App.Scene.RestoreFloorHeight(jsonData.FloorHeightHalfInches);
+                    App.Scene.RestoreConstructionPlane(jsonData.ConstructionPlaneOffsetHalfInches);
                     ModelCatalog.m_Instance.ClearMissingModels();
                     SketchMemoryScript.m_Instance.InitialSketchTransform =
                         SketchControlsScript.m_Instance.GetRoomResetPose(jsonData.SceneTransformInRoomSpace);

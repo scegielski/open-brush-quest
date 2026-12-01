@@ -161,13 +161,14 @@ namespace TiltBrush
         {
             m_DropInReady = false;
             m_DropInTime = 0.001f;
+            m_Body.interpolation = RigidbodyInterpolation.Interpolate;
             m_PumpPose = 0.55f;
         }
 
         private Quaternion DropInRotation()
         {
             var landing = Quaternion.LookRotation(DropInForward(m_Heading, m_DropInNormal), m_DropInNormal);
-            float blend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(m_DropInTime / kDropInDuration));
+            float blend = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(RenderElapsed(m_DropInTime) / kDropInDuration));
             return Quaternion.Slerp(DropInPerchRotation(), landing, blend);
         }
 
@@ -177,10 +178,13 @@ namespace TiltBrush
             Quaternion rotation = DropInRotation();
             OrientRiderCollision(rotation);
             Vector3 position = DropInBoardCenter(m_DropInLip, rotation, RideMeter);
-            m_Body.position = position;
             if (m_DropInTime < kDropInDuration)
+            {
+                m_Body.MovePosition(position);
                 return;
+            }
 
+            m_Body.position = position;
             Vector3 rayOrigin = position + Vector3.up * (0.24f * RideMeter);
             if (m_DropInSurface != null && m_DropInNormal.y < 0.65f &&
                 m_DropInSurface.Raycast(new Ray(position + m_DropInNormal * (0.32f * RideMeter), -m_DropInNormal),

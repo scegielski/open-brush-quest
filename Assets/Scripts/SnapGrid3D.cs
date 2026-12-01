@@ -1,4 +1,4 @@
-﻿// MIT License
+// MIT License
 //
 // Copyright (c) 2020 fuqunaga
 // https://github.com/fuqunaga/Grid3D
@@ -58,6 +58,7 @@ public class SnapGrid3D : MonoBehaviour
     private Transform canvasTransform;
     private MaterialPropertyBlock materialProperties;
     private MaterialPropertyBlock floorProperties;
+    private MaterialPropertyBlock constructionProperties;
 
     private void LateUpdate()
     {
@@ -71,7 +72,18 @@ public class SnapGrid3D : MonoBehaviour
         if (gridInterval > 0f)
             RenderSnapPoints(canvasScale, floorHeight);
         if (SnapSettingsPanel.ShowGrid)
-            RenderFloorGrid(SelectionManager.m_Instance.ConfiguredSnappingGridSize, canvasScale, floorHeight);
+            RenderFloorGrid(SelectionManager.m_Instance.ConfiguredSnappingGridSize, canvasScale, floorHeight,
+                color, ref floorProperties);
+        if (PanelManager.m_Instance?.ConstructionPlaneVisible == true ||
+            SketchControlsScript.m_Instance?.BuildPlanePlacementActive == true ||
+            (SnapSettingsPanel.ShowConstructionPlane && SketchSurfacePanel.m_Instance?.ActiveTool is FreePaintTool))
+        {
+            float spacing = Mathf.Max(SelectionManager.m_Instance.ConfiguredSnappingGridSize,
+                6f * TransitionBrush.UnitsPerInch);
+            float buildHeight = floorHeight + App.Scene.DisplayedBuildPlaneOffsetHalfInches * SceneScript.BuildPlaneUnitsPerStep;
+            RenderFloorGrid(spacing, canvasScale, buildHeight, new Color(0.2f, 0.8f, 1f, 0.92f),
+                ref constructionProperties);
+        }
     }
 
     private void RenderSnapPoints(float canvasScale, float floorHeight)
@@ -121,7 +133,8 @@ public class SnapGrid3D : MonoBehaviour
         Graphics.RenderPrimitives(renderParams, MeshTopology.Triangles, vertexCount);
     }
 
-    private void RenderFloorGrid(float spacing, float canvasScale, float floorHeight)
+    private void RenderFloorGrid(float spacing, float canvasScale, float floorHeight, Color tint,
+        ref MaterialPropertyBlock properties)
     {
         if (spacing <= 0f || canvasScale <= 0f)
             return;
@@ -130,20 +143,20 @@ public class SnapGrid3D : MonoBehaviour
         Vector3 center = canvasTransform.InverseTransformPoint(ViewpointScript.Head.position);
         center.y = floorHeight;
 
-        floorProperties ??= new MaterialPropertyBlock();
-        floorProperties.SetMatrix(ShaderParam.CanvasToWorldMatrix, canvasTransform.localToWorldMatrix);
-        floorProperties.SetFloat(ShaderParam.GridInterval, spacing);
-        floorProperties.SetFloat(kFloorHeight, floorHeight);
-        floorProperties.SetFloat(ShaderParam.LineWidth, Mathf.Min(kFloorLineWidth / canvasScale, spacing * 0.12f));
-        float alpha = color.a * 0.54f;
-        floorProperties.SetColor(ShaderParam.Color, new Color(color.r * alpha, color.g * alpha, color.b * alpha, alpha));
-        floorProperties.SetVector(kFloorGrid, new Vector4(center.x, center.z, halfWidth, kBothFloorAxes));
+        properties ??= new MaterialPropertyBlock();
+        properties.SetMatrix(ShaderParam.CanvasToWorldMatrix, canvasTransform.localToWorldMatrix);
+        properties.SetFloat(ShaderParam.GridInterval, spacing);
+        properties.SetFloat(kFloorHeight, floorHeight);
+        properties.SetFloat(ShaderParam.LineWidth, Mathf.Min(kFloorLineWidth / canvasScale, spacing * 0.12f));
+        float alpha = tint.a * 0.54f;
+        properties.SetColor(ShaderParam.Color, new Color(tint.r * alpha, tint.g * alpha, tint.b * alpha, alpha));
+        properties.SetVector(kFloorGrid, new Vector4(center.x, center.z, halfWidth, kBothFloorAxes));
 
         float boundsWidth = kFloorViewRadius * (2f * Mathf.Sqrt(2f));
         var renderParams = new RenderParams(material)
         {
             layer = gameObject.layer,
-            matProps = floorProperties,
+            matProps = properties,
             worldBounds = new Bounds(canvasTransform.TransformPoint(center), Vector3.one * boundsWidth),
         };
         Graphics.RenderPrimitives(renderParams, MeshTopology.Triangles, 6);

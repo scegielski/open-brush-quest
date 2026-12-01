@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -1476,7 +1476,9 @@ namespace TiltBrush
                 return;
 
             m_SnapGridVisualization.gridInterval = SnappingGridSize;
-            m_SnapGridVisualization.enabled = SnappingGridSize > 0f || SnapSettingsPanel.ShowGrid;
+            m_SnapGridVisualization.enabled = SnappingGridSize > 0f || SnapSettingsPanel.ShowGrid ||
+                SnapSettingsPanel.ShowConstructionPlane || PanelManager.m_Instance?.ConstructionPlaneVisible == true ||
+                SketchControlsScript.m_Instance?.BuildPlanePlacementActive == true;
         }
 
         // All transforms are in canvas space

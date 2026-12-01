@@ -55,7 +55,8 @@ namespace TiltBrush
         {
             var controls = SketchControlsScript.m_Instance;
             bool painting = App.Instance != null && App.Instance.IsInStateThatAllowsPainting() &&
-                SketchSurfacePanel.m_Instance?.ActiveTool == this && controls?.GridCalibrationActive != true;
+                SketchSurfacePanel.m_Instance?.ActiveTool == this && controls?.GridCalibrationActive != true &&
+                controls?.BuildPlanePlacementActive != true;
             Camera camera = painting && App.VrSdk != null ? App.VrSdk.GetVrCamera() : null;
             var canvas = painting ? App.ActiveCanvas : null;
             if (canvas == null || camera == null || pointer?.CurrentBrush == null)
@@ -78,8 +79,9 @@ namespace TiltBrush
             bool useKnot = spline && knotIndex >= 0 && knotIndex < m_SplineKnots.Count;
             Vector3 drawingPoint = useKnot ? m_SplineKnots[knotIndex].translation :
                 canvasFromRoom * pointer.transform.position;
+            bool movingKnot = spline && m_SplineAction == SplineAction.MoveAndRotate;
             bool hidePreview = m_ToolHidden || controls?.IsBrushPointingAtPanel() == true ||
-                (spline && UsesSplinePicking);
+                (spline && (UsesSplinePicking || movingKnot && !useKnot));
             Transform heightViewer = SnapSettingsPanel.ShowHeight && !hidePreview ? camera.transform : null;
             var descriptor = spline ? SplineBrush : pointer.CurrentBrush;
             if (!TransitionBrush.IsTransition(descriptor))
@@ -154,7 +156,10 @@ namespace TiltBrush
             var finish = editedTransition?.m_TransitionFinish ??
                 (spline ? SplineFinish : brush?.NewStrokeFinish ?? NewTransitionFinish);
             DrawTransitionPreview(roomFromCanvas, coping, m_DisplayedTransitionOrientation * Vector3.forward, inches,
-                turns, options, parent, deckDepth, deckScale, heightViewer, floorHeight, steelDiameterInches, finish);
+                turns, options, parent, deckDepth, deckScale, movingKnot ? null : heightViewer,
+                App.Scene.ConstructionBaseFor(editedTransition), steelDiameterInches, finish, floorHeight);
+            if (movingKnot)
+                DrawBrushHeightLabel(roomFromCanvas, drawingPoint, floorHeight, heightViewer, parent);
         }
 
         private Quaternion? GetSplineTransitionTangent(int sample)
@@ -196,13 +201,13 @@ namespace TiltBrush
             float inches, int quarterTurns, TransitionBrush.SurfaceOptions options, Transform parent = null,
             float deckDepthInches = TransitionBrush.DefaultDeckDepthInches, float deckScale = 1f, Transform viewer = null,
             float floorHeight = 0f, float steelDiameterInches = TransitionBrush.DefaultSteelDiameterInches,
-            TransitionFinishSettings finish = default)
+            TransitionFinishSettings finish = default, float? heightReference = null)
         {
             float height = coping.y - floorHeight;
             if (height <= 0f)
             {
                 HideTransitionPreviewRenderers();
-                m_TransitionPreviewStatus = "Tip at or below the sketch floor";
+                m_TransitionPreviewStatus = "Tip at or below the construction plane";
                 return;
             }
 
@@ -244,7 +249,7 @@ namespace TiltBrush
             {
                 m_SteelPreviewLine.enabled = false;
             }
-            DrawBrushHeightLabel(roomFromCanvas, coping, floorHeight, viewer, parent);
+            DrawBrushHeightLabel(roomFromCanvas, coping, heightReference ?? floorHeight, viewer, parent);
 
             m_TransitionPreviewStatus = "Full-size solid cross-section";
         }

@@ -8,10 +8,10 @@ using UnityEngine.Rendering;
 
 namespace TiltBrush
 {
-    public sealed class SlabSculptTool : BaseTool
+    public sealed partial class SlabSculptTool : BaseTool
     {
         private const float kUnitsPerInch = 0.0254f * App.METERS_TO_UNITS;
-        private const float kReach = 12f * App.METERS_TO_UNITS;
+        private const float kReach = 64f * App.METERS_TO_UNITS;
         private const float kCursorWidth = 0.0025f * App.METERS_TO_UNITS;
         private const int kRingSegments = 48;
         private static readonly Vector3[] kUnitRing = CreateUnitRing();
@@ -23,7 +23,9 @@ namespace TiltBrush
         private static readonly ProfilerMarker kRaycast = new("SlabSculptTool.Raycast");
         private static readonly ProfilerMarker kPaint = new("SlabSculptTool.Paint");
 
-        private static float s_RadiusInches = 18f;
+        private const float kDefaultRadiusInches = 18f;
+        private const float kMaxRadiusInches = 50f * 12f;
+        private static float s_RadiusInches = kDefaultRadiusInches;
         private static int s_StrengthPercent = 25;
         private static int s_SoftnessPercent = 75;
         private static int s_OpacityPercent = 100;
@@ -31,7 +33,19 @@ namespace TiltBrush
         internal static float RadiusInches
         {
             get => s_RadiusInches;
-            set => s_RadiusInches = Mathf.Clamp(value, 1f, 120f);
+            set => s_RadiusInches = Mathf.Clamp(value, 1f, kMaxRadiusInches);
+        }
+
+        internal static void StepRadius(int direction)
+        {
+            // Half-inch steps control small details, while larger brushes are still quick to set.
+            float radius = RadiusInches;
+            float fineLimit = 24f;
+            float mediumLimit = 120f;
+            float step = (direction > 0 ? radius < fineLimit : radius <= fineLimit) ? 0.5f :
+                (direction > 0 ? radius < mediumLimit : radius <= mediumLimit) ? 6f : 12f;
+            float ticks = radius / step;
+            RadiusInches = direction > 0 ? (Mathf.Floor(ticks) + 1f) * step : (Mathf.Ceil(ticks) - 1f) * step;
         }
 
         internal static int StrengthPercent
@@ -45,6 +59,8 @@ namespace TiltBrush
             get => s_SoftnessPercent;
             set => s_SoftnessPercent = Mathf.Clamp(value, 0, 100);
         }
+
+        internal static void StepSoftness(int direction) => SoftnessPercent += 5 * direction;
 
         internal static int OpacityPercent
         {
@@ -69,6 +85,38 @@ namespace TiltBrush
         private bool m_Changed;
         private bool m_WaitingForRelease;
         private int m_LastToolUpdateFrame = -1;
+        private StickRepeat m_RadiusStick;
+        private StickRepeat m_SoftnessStick;
+
+        internal struct StickRepeat
+        {
+            private int m_Direction;
+            private float m_NextStep;
+
+            internal int TakeStep(Vector2 stick, float now)
+            {
+                float vertical = Mathf.Abs(stick.y);
+                float threshold = m_Direction == 0 ? 0.58f : 0.42f;
+                if (vertical < threshold || vertical <= Mathf.Abs(stick.x) * 1.2f)
+                {
+                    m_Direction = 0;
+                    return 0;
+                }
+
+                int direction = stick.y > 0f ? 1 : -1;
+                if (direction != m_Direction)
+                {
+                    m_Direction = direction;
+                    m_NextStep = now + 0.35f;
+                    return direction;
+                }
+                if (now < m_NextStep)
+                    return 0;
+
+                m_NextStep = now + 0.125f;
+                return direction;
+            }
+        }
 
         public override bool CanAdjustSize() => false;
 
@@ -106,45 +154,64 @@ namespace TiltBrush
                 controls.IsBrushPointingAtPanel() || controls.IsPinCushionShowing() ||
                 !App.Instance.IsInStateThatAllowsPainting())
             {
-                InterruptGesture();
+                InterruptGesture(pressed);
                 return;
             }
 
+            UpdateSculptSettings(input);
             Transform controller = input.GetBrushControllerAttachPoint();
             var ray = new Ray(controller.position, controller.forward);
-            bool hit = TryHitSlab(ray, out Stroke stroke, out SlabBrush slab, out Vector3 position);
-            UpdateCursor(ray, hit ? slab : null, position);
+            bool hit = TryHitSlab(ray, out Stroke stroke, out SlabBrush slab, out var surface);
+            UpdateCursor(ray, hit ? slab : null, surface.Position);
 
             if (hit && pressed && !m_EatInput && !m_WaitingForRelease &&
                 !input.UIActivationConsumed && !MultiplayerManager.m_Instance.IsViewOnly)
             {
                 if (m_Slab == null)
                     StartGesture(stroke, slab);
-                Paint(slab.transform.InverseTransformPoint(position), Time.unscaledDeltaTime);
+                Paint(surface, Time.unscaledDeltaTime);
             }
+        }
+
+        private void UpdateSculptSettings(InputManager input)
+        {
+            // Keep the controls on the same physical hands when the drawing hand is swapped.
+            var left = input.WandOnRight ? InputManager.Brush : InputManager.Wand;
+            var right = input.WandOnRight ? InputManager.Wand : InputManager.Brush;
+            float now = Time.unscaledTime;
+            int radiusStep = m_RadiusStick.TakeStep(left.IsTrackedObjectValid ? left.GetThumbStickValue() : Vector2.zero, now);
+            if (radiusStep != 0)
+                StepRadius(radiusStep);
+            int softnessStep = m_SoftnessStick.TakeStep(right.IsTrackedObjectValid ? right.GetThumbStickValue() : Vector2.zero, now);
+            if (softnessStep != 0)
+                StepSoftness(softnessStep);
         }
 
         private void LateUpdate()
         {
-            // SketchControls skips tool updates while a panel or widget has focus.
-            if (m_LastToolUpdateFrame != Time.frameCount)
-                InterruptGesture();
+            // Read trigger release even when a panel or widget has focus. The
+            // next press can start a fresh gesture as soon as the panel is clear.
+            if (m_LastToolUpdateFrame == Time.frameCount)
+                return;
+            var input = InputManager.m_Instance;
+            InterruptGesture(input == null || input.GetCommand(InputManager.SketchCommands.Activate));
         }
 
         private void OnDisable() => InterruptGesture();
 
         protected override void OnDestroy()
         {
+            DestroySculptWireframe();
             Destroy(m_CursorMaterial);
             base.OnDestroy();
         }
 
-        private bool TryHitSlab(Ray ray, out Stroke stroke, out SlabBrush slab, out Vector3 hit)
+        private bool TryHitSlab(Ray ray, out Stroke stroke, out SlabBrush slab, out SlabBrush.SculptSurfaceHit hit)
         {
             using var sample = kRaycast.Auto();
             stroke = null;
             slab = null;
-            hit = ray.GetPoint(kReach);
+            hit = default;
 
             // A single hold sticks with the first slab it touches, even across a gap or fold.
             if (m_Stroke != null)
@@ -156,11 +223,10 @@ namespace TiltBrush
                     FinishGesture();
                     return false;
                 }
-                if (!m_Slab.Raycast(ray, kReach, out Vector3 position))
+                if (!m_Slab.Raycast(ray, kReach, out hit))
                     return false;
                 stroke = m_Stroke;
                 slab = m_Slab;
-                hit = position;
                 return true;
             }
 
@@ -169,12 +235,12 @@ namespace TiltBrush
             {
                 GameObject target = candidate.m_Object;
                 if (target == null || !target.activeInHierarchy || !target.TryGetComponent(out SlabBrush brush) ||
-                    !brush.Raycast(ray, reach, out Vector3 position))
+                    !brush.Raycast(ray, reach, out var surface))
                     continue;
-                reach = Vector3.Distance(ray.origin, position);
+                reach = Vector3.Distance(ray.origin, surface.Position);
                 stroke = candidate;
                 slab = brush;
-                hit = position;
+                hit = surface;
             }
             return slab != null;
         }
@@ -190,7 +256,7 @@ namespace TiltBrush
             m_Changed = false;
         }
 
-        private void Paint(Vector3 center, float elapsed)
+        private void Paint(SlabBrush.SculptSurfaceHit surface, float elapsed)
         {
             using var sample = kPaint.Auto();
             float strength = StrengthPercent * 0.01f;
@@ -198,9 +264,12 @@ namespace TiltBrush
             if (strength == 0f || opacity == 0f || elapsed <= 0f)
                 return;
 
+            Vector3 center = m_Slab.transform.InverseTransformPoint(surface.Position);
             float radius = RadiusInches * kUnitsPerInch;
             float radiusSquared = radius * radius;
+            float radiusScale = RadiusInches / kDefaultRadiusInches;
             float softness = SoftnessPercent * 0.01f;
+            bool reachedVertex = false;
             bool changed = false;
             for (int i = 0; i < m_Heights.Length; ++i)
             {
@@ -208,20 +277,42 @@ namespace TiltBrush
                 if (distanceSquared >= radiusSquared)
                     continue;
                 float influence = EvaluateFalloff(Mathf.Sqrt(distanceSquared) / radius, softness);
-                m_PeakInfluence[i] = Mathf.Max(m_PeakInfluence[i], influence);
-                float amount = EvaluateIncrement(elapsed, strength, opacity, influence,
-                    m_PeakInfluence[i], m_PassDepth[i]);
-                if (amount <= 0f)
-                    continue;
-                m_PassDepth[i] += amount;
-                m_Heights[i] += m_Direction * amount;
-                changed = true;
+                if (influence > 0f)
+                {
+                    reachedVertex = true;
+                    ApplyInfluence(i, influence);
+                }
+            }
+
+            // A small brush can land between vertices on a coarse grid. Share
+            // its effect among the corners of the actual surface it hit.
+            if (!reachedVertex)
+            {
+                for (int corner = 0; corner < 3; ++corner)
+                    ApplyInfluence(surface.Vertices[corner], surface.Weights[corner]);
             }
 
             if (changed)
             {
                 m_Slab.ApplySculptHeights(m_Heights);
                 m_Changed = true;
+            }
+
+            void ApplyInfluence(int vertex, float influence)
+            {
+                m_PeakInfluence[vertex] = Mathf.Max(m_PeakInfluence[vertex], influence);
+                float amount = EvaluateIncrement(elapsed, strength, opacity, influence,
+                    m_PeakInfluence[vertex], m_PassDepth[vertex], radiusScale);
+                if (amount <= 0f)
+                    return;
+                float current = m_Slab.ClampSculptOffset(vertex, m_Heights[vertex]);
+                float next = m_Slab.ClampSculptOffset(vertex, current + m_Direction * amount);
+                float applied = Mathf.Abs(next - current);
+                if (applied == 0f)
+                    return;
+                m_PassDepth[vertex] += applied;
+                m_Heights[vertex] = next;
+                changed = true;
             }
         }
 
@@ -237,19 +328,24 @@ namespace TiltBrush
         }
 
         internal static float EvaluateIncrement(float elapsed, float strength, float opacity,
-            float influence, float peakInfluence, float applied)
+            float influence, float peakInfluence, float applied, float radiusScale = 1f)
         {
-            // At full strength a pass can build up to one inch in half a second.
-            // Opacity limits the depth of each pass, while a fresh pass starts from the current surface.
-            float ceiling = kUnitsPerInch * opacity * peakInfluence;
-            float request = kUnitsPerInch * 2f * strength * opacity * influence * Mathf.Min(elapsed, 0.05f);
+            // Keep fine control at low strength and amplify both rate and pass depth at higher settings.
+            float boost = Mathf.Lerp(1f, 5f, Mathf.InverseLerp(0.25f, 1f, strength));
+            float depth = kUnitsPerInch * radiusScale * opacity * boost;
+            float ceiling = depth * peakInfluence;
+            float request = depth * 2f * strength * influence * Mathf.Min(elapsed, 0.05f);
             return Mathf.Min(request, Mathf.Max(0f, ceiling - applied));
         }
 
-        private void InterruptGesture()
+        private void InterruptGesture(bool waitForRelease = true)
         {
             FinishGesture();
-            m_WaitingForRelease = true;
+            HideSculptWireframe();
+            m_WaitingForRelease = waitForRelease;
+            m_RadiusStick = m_SoftnessStick = default;
+            if (!waitForRelease)
+                m_EatInput = false;
             if (m_Ray != null)
             {
                 m_Ray.enabled = false;
@@ -290,6 +386,7 @@ namespace TiltBrush
 
         private void UpdateCursor(Ray ray, SlabBrush slab, Vector3 hit)
         {
+            UpdateSculptWireframe(slab);
             if (m_Ray == null)
             {
                 Shader shader = Resources.Load<Shader>("Brushes/Basic/Transition/TransitionPreviewLine");

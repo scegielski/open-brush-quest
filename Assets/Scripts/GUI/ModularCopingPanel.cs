@@ -14,8 +14,9 @@ namespace TiltBrush
         [SerializeField] private ActionButton m_IncreaseLengthButton;
         [SerializeField] private TextMeshPro m_LengthValue;
         [SerializeField] private TextMeshPro m_PlacementHint;
+        [SerializeField] private TextActionButton m_PassthroughButton;
 
-        private (bool Available, ModularCopingPiece Piece, int LengthPercent)? m_DisplayedSelection;
+        private (bool Available, ModularCopingPiece Piece, int LengthPercent, bool? Passthrough)? m_DisplayedSelection;
 
         private static FreePaintTool ActiveTool =>
             SketchSurfacePanel.m_Instance?.ActiveTool as FreePaintTool;
@@ -49,13 +50,25 @@ namespace TiltBrush
                 tool.StepModularCopingLength(delta);
         }
 
+        public void TogglePassthrough()
+        {
+            var tool = ActiveTool;
+            if (tool == null || !tool.UsesModularCoping ||
+                !tool.TryGetBrushPassthrough(out bool enabled, out _))
+                return;
+
+            tool.SetBrushPassthrough(!enabled);
+            UpdateSelection();
+        }
+
         private void UpdateSelection()
         {
             var tool = ActiveTool;
             bool available = tool != null && tool.UsesModularCoping;
             var piece = available ? tool.CurrentModularCopingPiece : default;
             int lengthPercent = available ? tool.ModularCopingLengthPercent : 100;
-            var selection = (Available: available, Piece: piece, LengthPercent: lengthPercent);
+            bool? passthrough = available && tool.TryGetBrushPassthrough(out bool enabled, out _) ? enabled : null;
+            var selection = (Available: available, Piece: piece, LengthPercent: lengthPercent, Passthrough: passthrough);
             if (m_DisplayedSelection == selection)
                 return;
 
@@ -78,6 +91,11 @@ namespace TiltBrush
                 m_PlacementHint.text = lengthPercent == 0
                     ? "Increase length to place"
                     : "Aim at a free joint to snap";
+            }
+            if (!m_DisplayedSelection.HasValue || m_DisplayedSelection.Value.Passthrough != passthrough)
+            {
+                m_PassthroughButton.SetButtonAvailable(passthrough.HasValue);
+                m_PassthroughButton.SetButtonSelected(passthrough == true);
             }
             m_DisplayedSelection = selection;
         }

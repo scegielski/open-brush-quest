@@ -573,7 +573,7 @@ namespace TiltBrush
             var finish = m_StrokeData?.m_TransitionFinish ?? NewStrokeFinish;
             if (IsTransition(m_Style))
             {
-                float floor = App.Instance != null ? App.Scene.FloorHeightCanvasUnits : 0f;
+                float floor = App.Instance != null ? App.Scene.ConstructionBaseFor(m_StrokeData) : 0f;
                 var options = m_StrokeData == null ? NewStrokeSurfaceOptions ?? OptionsFor(m_Style) :
                     OptionsFor(m_Style, m_StrokeData.m_Flags);
                 BuildSolidTransition(floor, options, radius, finish);

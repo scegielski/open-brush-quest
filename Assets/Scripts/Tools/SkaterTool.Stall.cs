@@ -38,7 +38,7 @@ namespace TiltBrush
             PlayRideSound(m_Rocking ? m_BoardSlideAudio?.clip : m_TailScrape, 0.56f);
         }
 
-        private float StallProgress => Mathf.Clamp01(m_StallTime / m_StallDuration);
+        private float StallProgress => Mathf.Clamp01(RenderElapsed(m_StallTime) / m_StallDuration);
 
         private Quaternion StallRotation()
         {

@@ -11,13 +11,28 @@ namespace TiltBrush
     {
         private const string kAvatarResources = "SkaterAvatar/";
         private const string kPunkModel = kAvatarResources + "PunkSkater";
+        private const string kStylizedPunkModel = "StylizedPunkSkater";
+        private static readonly string[] kAvatarModels = { "PunkSkater", "MetalSkater", "EmoSkater", kStylizedPunkModel };
+        private static readonly string[] kAvatarLabels = { "Punk", "Heavy metal", "Emo", "Stylized punk" };
+        private const string kAvatarPreference = "Skater.Character";
+
+        internal static int CharacterCount => kAvatarModels.Length;
+        internal static int CharacterIndex => Mathf.Clamp(PlayerPrefs.GetInt(kAvatarPreference), 0, CharacterCount - 1);
+        internal static string CharacterName => kAvatarLabels[CharacterIndex];
+
+        private int m_AvatarBoardParts;
+        private int m_AvatarFallbackEnd;
+        private GameObject m_AvatarInstance;
         private readonly Dictionary<Material, Material> m_AvatarMaterials = new();
         private Transform m_AvatarHips;
         private Transform m_AvatarChest;
         private Transform m_AvatarHead;
+        private float m_AvatarAnkleHeight;
         private Quaternion m_HipBind;
         private Quaternion m_ChestBind;
         private Quaternion m_HeadBind;
+        private Vector3 m_ChestBindPosition;
+        private Vector3 m_HeadBindPosition;
         private Vector3 m_AvatarFaceInBoard = Vector3.right;
         private DrivenLimb m_AvatarFrontLeg;
         private DrivenLimb m_AvatarBackLeg;
@@ -39,19 +54,34 @@ namespace TiltBrush
             private readonly Quaternion m_FakieFootInBoard;
             private readonly Vector3 m_AnkleToShoeCenter;
 
+            private const float kPoleSpread = 3f;
+            private Vector3 m_PoleAxis;
+
+            internal Transform End => m_End;
+            internal Transform Bend => m_Lower;
+            internal Vector3 PolePosition { get; private set; }
+
+            internal Vector3 PoleOffsetMotion(Vector3 worldMotion)
+            {
+                // Invert the pole's display spread so it follows the controller one-to-one.
+                return m_PoleAxis == Vector3.zero ? worldMotion
+                    : worldMotion + Vector3.ProjectOnPlane(worldMotion, m_PoleAxis) * (1f / kPoleSpread - 1f);
+            }
+
             public DrivenLimb(Transform upper, Transform lower, Transform end, Transform board, Transform toe = null)
             {
                 m_Upper = upper;
                 m_Lower = lower;
                 m_End = end;
-                m_UpperLength = Vector3.Distance(upper.position, lower.position);
-                m_LowerLength = Vector3.Distance(lower.position, end.position);
+                float scale = board.lossyScale.x;
+                m_UpperLength = Vector3.Distance(upper.position, lower.position) / scale;
+                m_LowerLength = Vector3.Distance(lower.position, end.position) / scale;
                 m_UpperBind = upper.localRotation;
                 m_LowerBind = lower.localRotation;
                 m_EndBind = end.localRotation;
                 Quaternion endInBoard = Quaternion.Inverse(board.rotation) * end.rotation;
                 Vector3 ankleToToe = toe != null ? Vector3.ProjectOnPlane(toe.position - end.position, board.up) : Vector3.zero;
-                m_AnkleToShoeCenter = Quaternion.Inverse(end.rotation) * ankleToToe * 0.50f;
+                m_AnkleToShoeCenter = Quaternion.Inverse(end.rotation) * ankleToToe * (0.50f / scale);
                 Vector3 toeDirection = board.InverseTransformVector(ankleToToe);
                 float forwardYaw = Vector3.SignedAngle(toeDirection, Vector3.forward, Vector3.up);
                 float reverseYaw = Vector3.SignedAngle(toeDirection, Vector3.back, Vector3.up);
@@ -62,43 +92,61 @@ namespace TiltBrush
 
             public void Pose(Vector3 target, Vector3 bendTarget, Transform board, bool plantFoot,
                 float push = 0f, float fakie = 0f, float extensionLimit = 1f,
-                Vector3 travel = default, float heelLift = 0f)
+                Vector3 travel = default, float heelLift = 0f, float shoeRoll = 0f, SkaterPoseOffset? edit = null)
             {
                 m_Upper.localRotation = m_UpperBind;
                 m_Lower.localRotation = m_LowerBind;
                 m_End.localRotation = m_EndBind;
 
+                float scale = board.lossyScale.x;
+                float upperLength = m_UpperLength * scale;
+                float lowerLength = m_LowerLength * scale;
+                Quaternion authoredRotation = edit.HasValue
+                    ? board.rotation * edit.Value.Rotation * Quaternion.Inverse(board.rotation) : Quaternion.identity;
                 Quaternion footRotation = Quaternion.identity;
                 if (plantFoot)
                 {
                     var ridingFoot = Quaternion.Slerp(m_RegularFootInBoard, m_FakieFootInBoard, fakie);
                     float yaw = Vector3.SignedAngle(ridingFoot * m_ToeDirectionInBoard, travel, Vector3.up);
                     var toeOff = Quaternion.AngleAxis(heelLift, Vector3.Cross(Vector3.up, travel));
-                    footRotation = board.rotation * toeOff * Quaternion.AngleAxis(yaw * push, Vector3.up) * ridingFoot;
-                    target -= footRotation * m_AnkleToShoeCenter;
+                    var roll = Quaternion.AngleAxis(shoeRoll, ridingFoot * m_ToeDirectionInBoard);
+                    footRotation = board.rotation * toeOff * Quaternion.AngleAxis(yaw * push, Vector3.up) *
+                        roll * ridingFoot;
+                    target += board.up * (RolledShoeLift(shoeRoll) * scale);
+                    target -= footRotation * m_AnkleToShoeCenter * scale;
                 }
+                if (edit.HasValue)
+                    target += board.TransformVector(edit.Value.Position);
 
                 Vector3 start = m_Upper.position;
                 Vector3 axis = target - start;
                 if (axis.sqrMagnitude < 0.000001f)
+                {
+                    m_PoleAxis = Vector3.zero;
+                    PolePosition = bendTarget;
                     return;
+                }
                 Vector3 direction = axis.normalized;
-                Vector3 bend = Vector3.ProjectOnPlane(bendTarget - start, direction).normalized;
+                m_PoleAxis = direction;
+                Vector3 bendOffset = Vector3.ProjectOnPlane(bendTarget - start, direction);
+                // Extend the control away from the limb axis without changing the bend plane
+                // stored by existing keyframes.
+                PolePosition = bendTarget + bendOffset * (kPoleSpread - 1f);
+                Vector3 bend = bendOffset.normalized;
                 if (bend == Vector3.zero)
                     bend = Vector3.ProjectOnPlane(board.right, direction).normalized;
-                float distance = Mathf.Clamp(axis.magnitude, Mathf.Abs(m_UpperLength - m_LowerLength) + 0.0001f,
-                    (m_UpperLength + m_LowerLength) * extensionLimit - 0.0001f);
-                float projected = (distance * distance + m_UpperLength * m_UpperLength -
-                    m_LowerLength * m_LowerLength) / (2f * distance);
-                float offset = Mathf.Sqrt(Mathf.Max(0f, m_UpperLength * m_UpperLength - projected * projected));
+                float distance = Mathf.Clamp(axis.magnitude, Mathf.Abs(upperLength - lowerLength) + 0.0001f,
+                    (upperLength + lowerLength) * extensionLimit - 0.0001f);
+                float projected = (distance * distance + upperLength * upperLength - lowerLength * lowerLength) / (2f * distance);
+                float offset = Mathf.Sqrt(Mathf.Max(0f, upperLength * upperLength - projected * projected));
                 Vector3 middle = start + direction * projected + bend * offset;
                 Vector3 reachable = start + direction * distance;
 
                 m_Upper.rotation = Quaternion.FromToRotation(m_Lower.position - start, middle - start) * m_Upper.rotation;
                 m_Lower.rotation = Quaternion.FromToRotation(m_End.position - m_Lower.position,
                     reachable - m_Lower.position) * m_Lower.rotation;
-                if (plantFoot)
-                    m_End.rotation = footRotation;
+                if (plantFoot || edit.HasValue)
+                    m_End.rotation = authoredRotation * (plantFoot ? footRotation : m_End.rotation);
             }
         }
 
@@ -114,16 +162,69 @@ namespace TiltBrush
             return null;
         }
 
-        private void CreatePunkAvatar(int boardParts)
+        internal void CycleSkaterAvatar() => StepCharacter(1);
+
+        internal void StepCharacter(int direction)
         {
-            var asset = LoadPunkSkater();
+            if (m_Model == null || direction == 0 || (IsAnimationTool ? !AnimationControlsAvailable : m_Body == null))
+                return;
+
+            int previous = CharacterIndex;
+            int next = (previous + Math.Sign(direction) + CharacterCount) % CharacterCount;
+            if (m_EditingAnimation)
+            {
+                SaveAnimationKeyframe();
+                DisposeOnionSkins();
+                m_AnimationEditorHover = null;
+            }
+            else
+                ReleaseSkaterXRay();
+
+            ReleasePunkAvatar();
+            SetFallbackAvatarVisible(true);
+            CreateSkaterAvatar(next);
+            if (m_AvatarInstance == null)
+                CreateSkaterAvatar(previous);
+            else
+            {
+                PlayerPrefs.SetInt(kAvatarPreference, next);
+                PlayerPrefs.Save();
+            }
+
+            if (m_EditingAnimation)
+            {
+                PoseAnimationPreview();
+                UpdateSkeletonOverlay();
+            }
+            else
+            {
+                CreateSkaterXRay();
+                PrepareSkaterOcclusion();
+                OutputWindowScript.m_Instance?.CreateInfoCardAtController(
+                    InputManager.ControllerName.Brush, CharacterName + " skater", alsoConsole: false);
+            }
+        }
+
+        private void SetFallbackAvatarVisible(bool visible)
+        {
+            for (int i = m_AvatarBoardParts; i < m_AvatarFallbackEnd; ++i)
+            {
+                foreach (var renderer in m_Model.GetChild(i).GetComponentsInChildren<Renderer>())
+                    renderer.enabled = visible;
+            }
+        }
+
+        private void CreateSkaterAvatar(int? style = null)
+        {
+            int character = style ?? CharacterIndex;
+            string modelName = kAvatarModels[character];
+            var asset = Resources.Load<GameObject>(kAvatarResources + modelName);
             var shader = Resources.Load<Shader>(kAvatarResources + "PunkSkaterSurface");
             if (asset == null || shader == null)
                 return;
 
-            int bodyEnd = m_Model.childCount;
             var instance = Instantiate(asset, m_Model, false);
-            instance.name = "Punk skater";
+            instance.name = kAvatarLabels[character] + " skater";
             var bones = instance.GetComponentsInChildren<Transform>(true);
             var hips = FindRigBone(bones, "Hips");
             var chest = FindRigBone(bones, "Spine2");
@@ -161,6 +262,10 @@ namespace TiltBrush
                 return;
             }
             instance.transform.localScale *= 1.34f / height;
+            m_AvatarAnkleHeight = modelName == kStylizedPunkModel
+                ? m_Model.InverseTransformVector((leftFoot.position + rightFoot.position) * 0.5f -
+                    instance.transform.position).y
+                : 0.055f;
             var animator = instance.GetComponent<Animator>();
             if (animator != null)
                 animator.enabled = false;
@@ -171,8 +276,11 @@ namespace TiltBrush
             m_HipBind = Quaternion.Inverse(m_Model.rotation) * hips.rotation;
             m_ChestBind = Quaternion.Inverse(m_Model.rotation) * chest.rotation;
             m_HeadBind = Quaternion.Inverse(m_Model.rotation) * head.rotation;
+            m_ChestBindPosition = chest.localPosition;
+            m_HeadBindPosition = head.localPosition;
             var leftToe = FindRigBone(bones, "LeftToeBase");
             var rightToe = FindRigBone(bones, "RightToeBase");
+            m_AvatarFaceInBoard = Vector3.right;
             if (leftToe != null && rightToe != null)
             {
                 Vector3 forwardInBoard = m_Model.InverseTransformDirection(
@@ -197,11 +305,8 @@ namespace TiltBrush
                 renderer.localBounds = bounds;
             }
 
-            for (int i = boardParts; i < bodyEnd; ++i)
-            {
-                foreach (var renderer in m_Model.GetChild(i).GetComponentsInChildren<Renderer>())
-                    renderer.enabled = false;
-            }
+            m_AvatarInstance = instance;
+            SetFallbackAvatarVisible(false);
         }
 
         private Material GetAvatarMaterial(Material source, Shader shader)
@@ -214,10 +319,13 @@ namespace TiltBrush
             Color color = source.HasProperty("_BaseColor") ? source.GetColor("_BaseColor") :
                 source.HasProperty("_Color") ? source.GetColor("_Color") : Color.white;
             string name = source.name.ToLowerInvariant();
-            string textureName = name.Contains("eyebrow") ? "Brows" :
+            string textureName = name.Contains("stylizedpunkalbedo") ? "StylizedPunkAlbedo" :
+                name.Contains("eyebrow") ? "Brows" :
                 name.Contains("eyelash") ? "Lashes" :
                 name.Contains("low-poly") ? "Eyes" :
                 name.Contains("teeth") ? "Teeth" :
+                name.Contains("metalskaterhair") ? "MetalSkaterHair" :
+                name.Contains("emoskaterhair") ? "EmoSkaterHair" :
                 name.Replace('_', ' ').Contains("teen skater body") ? "Skin" : null;
             if (textureName != null)
             {
@@ -225,6 +333,8 @@ namespace TiltBrush
                 color = Color.white;
                 if (textureName is "Brows" or "Lashes")
                     material.SetFloat("_Cutoff", 0.38f);
+                else if (textureName is "MetalSkaterHair" or "EmoSkaterHair")
+                    material.SetFloat("_Cutoff", 0.35f);
             }
             material.SetColor("_Color", color);
             m_AvatarMaterials.Add(source, material);
@@ -232,32 +342,55 @@ namespace TiltBrush
         }
 
         private void PosePunkAvatar(float frontAlignment, float backAlignment, Vector3 travel, float heelLift,
-            bool switchPush)
+            bool switchPush, Quaternion bodyRoll, SkaterPoseOffset torsoEdit)
         {
             if (m_AvatarHips == null)
                 return;
 
             m_AvatarHips.position = m_Pelvis.position;
             m_AvatarHips.rotation = m_Model.rotation * m_Pelvis.localRotation * m_HipBind;
+            m_AvatarChest.localPosition = m_ChestBindPosition;
+            m_AvatarChest.position += m_Model.TransformVector(torsoEdit.Position);
             m_AvatarChest.rotation = m_Chest.rotation * m_ChestBind;
+            var headEdit = AnimationOffset(SkaterPoseTarget.Head);
+            m_AvatarHead.localPosition = m_HeadBindPosition;
+            m_AvatarHead.position += m_Model.TransformVector(headEdit.Position);
             float gazeYaw = Vector3.SignedAngle(m_AvatarFaceInBoard, travel, Vector3.up);
-            m_AvatarHead.rotation = m_Model.rotation * Quaternion.AngleAxis(gazeYaw, Vector3.up) * m_HeadBind;
-            Vector3 ankleHeight = Vector3.up * 0.055f;
-            m_AvatarFrontLeg.Pose(m_Model.TransformPoint(m_FrontShoe.localPosition + ankleHeight),
-                m_FrontShin.position, m_Model, plantFoot: true, push: frontAlignment, fakie: m_FakiePose,
-                travel: travel, heelLift: switchPush ? heelLift : 0f);
-            m_AvatarBackLeg.Pose(m_Model.TransformPoint(m_PushShoe.localPosition + ankleHeight),
-                m_PushShin.position, m_Model, plantFoot: true, push: backAlignment, fakie: m_FakiePose,
-                travel: travel, heelLift: switchPush ? 0f : heelLift);
-            m_AvatarFrontArm.Pose(m_FrontArm.Hand.position, m_FrontArm.Forearm.position, m_Model, plantFoot: false,
-                extensionLimit: Mathf.Lerp(0.964f, 1f, AirGrabWeight()));
-            m_AvatarBackArm.Pose(m_BackArm.Hand.position, m_BackArm.Forearm.position, m_Model, plantFoot: false,
-                extensionLimit: 0.964f);
+            m_AvatarHead.rotation = m_Model.rotation * headEdit.Rotation * bodyRoll *
+                Quaternion.AngleAxis(gazeYaw, Vector3.up) * m_HeadBind;
+
+            Vector3 ankleHeight = Vector3.up * m_AvatarAnkleHeight;
+            float fakie = m_EditingAnimation ? 0f : m_FakiePose;
+            float ollieRoll = OllieFrontFootRoll();
+            Vector3 frontKnee = m_FrontShin.position + m_Model.TransformVector(AnimationOffset(SkaterPoseTarget.FrontKnee).Position);
+            Vector3 backKnee = m_PushShin.position + m_Model.TransformVector(AnimationOffset(SkaterPoseTarget.BackKnee).Position);
+            m_AvatarFrontLeg.Pose(m_BoardVisuals.TransformPoint(m_FrontShoe.localPosition + ankleHeight),
+                frontKnee, m_BoardVisuals, plantFoot: true, push: frontAlignment, fakie: fakie,
+                travel: travel, heelLift: switchPush ? heelLift : 0f, shoeRoll: OlliePoseDirection > 0f ? ollieRoll : 0f,
+                edit: AnimationOffset(SkaterPoseTarget.FrontFoot));
+            m_AvatarBackLeg.Pose(m_BoardVisuals.TransformPoint(m_PushShoe.localPosition + ankleHeight),
+                backKnee, m_BoardVisuals, plantFoot: true, push: backAlignment, fakie: fakie,
+                travel: travel, heelLift: switchPush ? 0f : heelLift, shoeRoll: OlliePoseDirection < 0f ? ollieRoll : 0f,
+                edit: AnimationOffset(SkaterPoseTarget.BackFoot));
+            float armReach = Mathf.Lerp(0.964f, 0.994f, OllieArmLift());
+            float grab = AirGrabWeight();
+            Vector3 frontElbow = m_FrontArm.Forearm.position + m_Model.TransformVector(AnimationOffset(SkaterPoseTarget.FrontElbow).Position);
+            Vector3 backElbow = m_BackArm.Forearm.position + m_Model.TransformVector(AnimationOffset(SkaterPoseTarget.BackElbow).Position);
+            m_AvatarFrontArm.Pose(m_FrontArm.Hand.position, frontElbow, m_Model, plantFoot: false,
+                extensionLimit: Mathf.Lerp(armReach, 1f, grab), edit: AnimationOffset(SkaterPoseTarget.FrontHand));
+            m_AvatarBackArm.Pose(m_BackArm.Hand.position, backElbow, m_Model, plantFoot: false,
+                extensionLimit: armReach, edit: AnimationOffset(SkaterPoseTarget.BackHand));
         }
 
         private void ReleasePunkAvatar()
         {
             ReleaseSkeletonOverlay();
+            if (m_AvatarInstance != null)
+            {
+                m_AvatarInstance.SetActive(false);
+                Destroy(m_AvatarInstance);
+                m_AvatarInstance = null;
+            }
             m_AvatarHips = m_AvatarChest = m_AvatarHead = null;
             foreach (var material in m_AvatarMaterials.Values)
                 Destroy(material);

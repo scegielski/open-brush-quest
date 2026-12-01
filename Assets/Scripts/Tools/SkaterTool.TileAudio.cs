@@ -67,7 +67,7 @@ namespace TiltBrush
             if (m_TileClickPending && speed > 0.12f && m_TileClickCooldown <= 0f)
             {
                 if (m_TileAudio != null && m_TileClick != null)
-                    m_TileAudio.PlayOneShot(m_TileClick);
+                    m_TileAudio.PlayOneShot(m_TileClick, 0.62f);
                 SendSkateHaptic(0.42f, 0.024f);
                 m_TileClickPending = false;
                 m_TileClickCooldown = 0.035f;

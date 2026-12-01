@@ -84,6 +84,8 @@ namespace TiltBrush
             SplineControlPoints = 1 << 17, // Variable-length: authored B-spline positions and rotations
             TransitionFinish = 1 << 18, // Variable-length: pool coping dimensions, tile repeat, and tile color
             Slab = 1 << 19, // Variable-length: slab dimensions and sculpt heights
+            SlabThickness = 1 << 20, // Length-prefixed so older readers retain the slab and its sculpt data
+            Construction = 1 << 21, // Per-stroke build plane and construction brush settings
         }
 
         [Flags]
@@ -385,6 +387,45 @@ namespace TiltBrush
         private const int kTransitionFinishBytes = 3 * sizeof(int) + sizeof(uint);
         private const int kSlabHeaderBytes = 4 * sizeof(int);
 
+        private static bool ReadSlabThickness(SketchBinaryReader reader, StrokeData stroke)
+        {
+            uint bytes = reader.UInt32();
+            if (bytes != sizeof(int))
+                return reader.Skip(bytes);
+            stroke.m_SlabDimensions.ThicknessHalfInches = reader.Int32();
+            return true;
+        }
+
+        private const int kConstructionBytes = 5 * sizeof(int);
+
+        private static void WriteConstruction(SketchBinaryWriter writer, ConstructionStrokeSettings settings)
+        {
+            writer.UInt32(kConstructionBytes);
+            writer.Int32((settings.HasBase ? 1 : 0) | (settings.SolidSlab ? 2 : 0));
+            writer.Int32(settings.BaseOffsetHalfInches);
+            writer.Int32(settings.StairTreads);
+            writer.Int32(settings.RailRadiusHalfInches);
+            writer.Int32(settings.SlabEdgeCoping);
+        }
+
+        private static bool ReadConstruction(SketchBinaryReader reader, StrokeData stroke)
+        {
+            uint bytes = reader.UInt32();
+            if (bytes != kConstructionBytes)
+                return reader.Skip(bytes);
+            int flags = reader.Int32();
+            stroke.m_Construction = new ConstructionStrokeSettings
+            {
+                HasBase = (flags & 1) != 0,
+                SolidSlab = (flags & 2) != 0,
+                BaseOffsetHalfInches = reader.Int32(),
+                StairTreads = Mathf.Clamp(reader.Int32(), 0, 40),
+                RailRadiusHalfInches = Mathf.Clamp(reader.Int32(), 0, 24),
+                SlabEdgeCoping = reader.Int32() & 0xff,
+            };
+            return true;
+        }
+
         private static StrokeExtension GetSplineExtension(StrokeData stroke)
         {
             if (!SplineCurve.IsEditable(stroke))
@@ -641,6 +682,8 @@ namespace TiltBrush
                 strokeExtensionMask |= GetSplineExtension(stroke);
                 if (stroke.m_TransitionFinish.HasOverrides) { strokeExtensionMask |= StrokeExtension.TransitionFinish; }
                 if (HasSlabExtension(stroke)) { strokeExtensionMask |= StrokeExtension.Slab; }
+                if (stroke.m_SlabDimensions.ThicknessHalfInches > 0) { strokeExtensionMask |= StrokeExtension.SlabThickness; }
+                if (stroke.m_Construction.HasOverrides) { strokeExtensionMask |= StrokeExtension.Construction; }
                 if (stroke.m_OverrideColors != null) { strokeExtensionMask |= StrokeExtension.ControlPointColors; }
                 uint symmetryGroupId = symmetryTable?.GetGroupId(stroke) ?? 0;
                 if (symmetryGroupId != 0)
@@ -736,6 +779,13 @@ namespace TiltBrush
                     WriteTransitionFinish(writer, stroke.m_TransitionFinish);
                 if ((strokeExtensionMask & StrokeExtension.Slab) != 0)
                     WriteSlab(writer, stroke);
+                if ((strokeExtensionMask & StrokeExtension.SlabThickness) != 0)
+                {
+                    writer.UInt32(sizeof(int));
+                    writer.Int32(stroke.m_SlabDimensions.ThicknessHalfInches);
+                }
+                if ((strokeExtensionMask & StrokeExtension.Construction) != 0)
+                    WriteConstruction(writer, stroke.m_Construction);
 
                 // Control points
                 writer.Int32(stroke.m_ControlPoints.Length);
@@ -803,6 +853,8 @@ namespace TiltBrush
                 strokeExtensionMask |= GetSplineExtension(stroke);
                 if (stroke.m_TransitionFinish.HasOverrides) { strokeExtensionMask |= StrokeExtension.TransitionFinish; }
                 if (HasSlabExtension(stroke)) { strokeExtensionMask |= StrokeExtension.Slab; }
+                if (stroke.m_SlabDimensions.ThicknessHalfInches > 0) { strokeExtensionMask |= StrokeExtension.SlabThickness; }
+                if (stroke.m_Construction.HasOverrides) { strokeExtensionMask |= StrokeExtension.Construction; }
                 if (stroke.m_OverrideColors != null) { strokeExtensionMask |= StrokeExtension.ControlPointColors; }
                 uint symmetryGroupId = symmetryTable?.GetGroupId(stroke) ?? 0;
                 if (symmetryGroupId != 0)
@@ -898,6 +950,13 @@ namespace TiltBrush
                     WriteTransitionFinish(writer, stroke.m_TransitionFinish);
                 if ((strokeExtensionMask & StrokeExtension.Slab) != 0)
                     WriteSlab(writer, stroke);
+                if ((strokeExtensionMask & StrokeExtension.SlabThickness) != 0)
+                {
+                    writer.UInt32(sizeof(int));
+                    writer.Int32(stroke.m_SlabDimensions.ThicknessHalfInches);
+                }
+                if ((strokeExtensionMask & StrokeExtension.Construction) != 0)
+                    WriteConstruction(writer, stroke.m_Construction);
 
                 // Control points
                 writer.Int32(stroke.m_ControlPoints.Length);
@@ -1162,6 +1221,12 @@ namespace TiltBrush
                         case StrokeExtension.Slab:
                             if (!ReadSlab(reader, stroke)) { return null; }
                             break;
+                        case StrokeExtension.SlabThickness:
+                            if (!ReadSlabThickness(reader, stroke)) { return null; }
+                            break;
+                        case StrokeExtension.Construction:
+                            if (!ReadConstruction(reader, stroke)) { return null; }
+                            break;
                         default:
                             {
                                 // Skip unknown extension.
@@ -1404,6 +1469,12 @@ namespace TiltBrush
                             break;
                         case StrokeExtension.Slab:
                             if (!ReadSlab(reader, stroke)) { return null; }
+                            break;
+                        case StrokeExtension.SlabThickness:
+                            if (!ReadSlabThickness(reader, stroke)) { return null; }
+                            break;
+                        case StrokeExtension.Construction:
+                            if (!ReadConstruction(reader, stroke)) { return null; }
                             break;
                         default:
                             {

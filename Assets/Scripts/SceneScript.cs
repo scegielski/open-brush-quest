@@ -49,6 +49,7 @@ namespace TiltBrush
         private CanvasScript m_ActiveCanvas;
         private List<CanvasScript> m_LayerCanvases;
         private int m_SavedFloorHeightHalfInches;
+        private int m_SavedConstructionPlaneOffsetHalfInches;
         private int m_SavedSceneScaleTenths = DefaultSceneScaleTenths;
 
         internal const int DefaultSceneScaleTenths = 10;
@@ -57,6 +58,17 @@ namespace TiltBrush
         internal int FloorHeightHalfInches { get; private set; }
         internal float FloorHeightCanvasUnits => FloorHeightHalfInches * (0.5f * TransitionBrush.UnitsPerInch);
         internal bool HasFloorHeightEdits => FloorHeightHalfInches != m_SavedFloorHeightHalfInches;
+        internal int ConstructionPlaneOffsetHalfInches { get; private set; }
+        internal const float BuildPlaneUnitsPerStep = 0.5f * TransitionBrush.UnitsPerInch;
+        internal float ConstructionPlaneCanvasUnits => FloorHeightCanvasUnits +
+            ConstructionPlaneOffsetHalfInches * BuildPlaneUnitsPerStep;
+        internal int DisplayedBuildPlaneOffsetHalfInches =>
+            SketchControlsScript.m_Instance?.BuildPlaneDragOffsetHalfInches ?? ConstructionPlaneOffsetHalfInches;
+        internal float ConstructionBaseFor(StrokeData stroke) =>
+            stroke?.m_Construction.HasBase == true
+                ? FloorHeightCanvasUnits + stroke.m_Construction.BaseOffsetHalfInches * (0.5f * TransitionBrush.UnitsPerInch)
+                : ConstructionPlaneCanvasUnits;
+        internal bool HasConstructionPlaneEdits => ConstructionPlaneOffsetHalfInches != m_SavedConstructionPlaneOffsetHalfInches;
         internal int SceneScaleTenths { get; private set; } = DefaultSceneScaleTenths;
         internal bool HasSceneScaleEdits => SceneScaleTenths != m_SavedSceneScaleTenths;
 
@@ -71,7 +83,7 @@ namespace TiltBrush
             int height = (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, requested));
             if (height != FloorHeightHalfInches && CanEditFloorHeight)
             {
-                SketchMemoryScript.m_Instance.PerformAndRecordCommand(new FloorHeightCommand(this, height));
+                SketchMemoryScript.m_Instance.PerformAndRecordCommand(new BuildHeightCommand(this, height, construction: false));
             }
         }
 
@@ -83,6 +95,26 @@ namespace TiltBrush
         }
 
         internal void MarkFloorHeightSaved(int halfInches) => m_SavedFloorHeightHalfInches = halfInches;
+
+        internal void StepConstructionPlane(int halfInchSteps)
+        {
+            long requested = (long)ConstructionPlaneOffsetHalfInches + halfInchSteps;
+            SetConstructionPlane((int)Math.Max(int.MinValue, Math.Min(int.MaxValue, requested)));
+        }
+
+        internal void SetConstructionPlane(int height)
+        {
+            if (height != ConstructionPlaneOffsetHalfInches && CanEditFloorHeight)
+                SketchMemoryScript.m_Instance.PerformAndRecordCommand(new BuildHeightCommand(this, height, construction: true));
+        }
+
+        internal void RestoreConstructionPlane(int halfInches)
+        {
+            ConstructionPlaneOffsetHalfInches = halfInches;
+            MarkConstructionPlaneSaved(halfInches);
+        }
+
+        internal void MarkConstructionPlaneSaved(int halfInches) => m_SavedConstructionPlaneOffsetHalfInches = halfInches;
 
         internal bool CanEditSceneScale =>
             CanEditFloorHeight && SketchControlsScript.m_Instance is { IsWorldCalibrationLocked: true, GridCalibrationActive: false };
@@ -132,14 +164,37 @@ namespace TiltBrush
             protected override void OnUndo() => m_Scene.ChangeSceneScale(m_Before);
         }
 
-        private void ChangeFloorHeight(int halfInches)
+        private void ChangeBuildHeight(int halfInches, bool construction)
         {
+            if (construction)
+            {
+                // Old sketches did not store a base per stroke. Capture what they currently use before moving the plane.
+                foreach (var stroke in SketchMemoryScript.m_Instance.GetMemoryList)
+                {
+                    if (stroke.m_Construction.HasBase)
+                        continue;
+                    BrushDescriptor brush = BrushCatalog.m_Instance.GetBrush(stroke.m_BrushGuid);
+                    if (!TransitionBrush.IsTransition(brush) && !ObstacleBrush.UsesConstructionPlane(brush) &&
+                        !SlabBrush.IsSlab(brush))
+                        continue;
+                    stroke.m_Construction.HasBase = true;
+                    stroke.m_Construction.BaseOffsetHalfInches = ConstructionPlaneOffsetHalfInches;
+                    stroke.InvalidateCopy();
+                }
+                ConstructionPlaneOffsetHalfInches = halfInches;
+                return;
+            }
             FloorHeightHalfInches = halfInches;
+
             bool geometryChanged = false;
             foreach (var stroke in SketchMemoryScript.m_Instance.GetMemoryList)
             {
-                if (stroke.m_Type == Stroke.Type.NotCreated ||
-                    !TransitionBrush.IsTransition(BrushCatalog.m_Instance.GetBrush(stroke.m_BrushGuid)))
+                if (stroke.m_Type == Stroke.Type.NotCreated)
+                    continue;
+                BrushDescriptor brush = BrushCatalog.m_Instance.GetBrush(stroke.m_BrushGuid);
+                bool solidSlab = SlabBrush.IsSlab(brush) &&
+                    (stroke.m_Construction.SolidSlab || stroke.m_SlabDimensions.ThicknessHalfInches > 0);
+                if (!TransitionBrush.IsTransition(brush) && !ObstacleBrush.UsesConstructionPlane(brush) && !solidSlab)
                     continue;
 
                 stroke.RebuildGeometryPreservingVisibility();
@@ -150,22 +205,24 @@ namespace TiltBrush
                 SelectionManager.m_Instance.UpdateSelectionWidget();
         }
 
-        private sealed class FloorHeightCommand : BaseCommand
+        private sealed class BuildHeightCommand : BaseCommand
         {
             private readonly SceneScript m_Scene;
             private readonly int m_Before;
             private readonly int m_After;
+            private readonly bool m_Construction;
 
-            public FloorHeightCommand(SceneScript scene, int height)
+            public BuildHeightCommand(SceneScript scene, int height, bool construction)
             {
                 m_Scene = scene;
-                m_Before = scene.FloorHeightHalfInches;
+                m_Construction = construction;
+                m_Before = construction ? scene.ConstructionPlaneOffsetHalfInches : scene.FloorHeightHalfInches;
                 m_After = height;
             }
 
             public override bool NeedsSave => true;
-            protected override void OnRedo() => m_Scene.ChangeFloorHeight(m_After);
-            protected override void OnUndo() => m_Scene.ChangeFloorHeight(m_Before);
+            protected override void OnRedo() => m_Scene.ChangeBuildHeight(m_After, m_Construction);
+            protected override void OnUndo() => m_Scene.ChangeBuildHeight(m_Before, m_Construction);
         }
 
         /// Helper for getting and setting transforms on Transform components.
