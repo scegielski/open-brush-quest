@@ -52,12 +52,14 @@ public class BuildTiltBrushPostProcess
             AndroidStoreManifest.Configure(doc, metaStore,
                 BuildTiltBrush.CurrentBuildXrSdk == TiltBrush.XrSdkMode.AndroidXR,
                 BuildTiltBrush.CurrentBuildUsesScopedStorage,
-                BuildTiltBrush.CurrentBuildIsHandheldViewer);
+                BuildTiltBrush.CurrentBuildIsHandheldViewer,
+                BuildTiltBrush.CurrentBuildIsQuestBoundaryless);
 
             doc.Save(file);
             UnityEngine.Debug.Log($"[OB-STORE-MANIFEST] Applied Android manifest settings: " +
                 $"MetaStore={metaStore}, XR={BuildTiltBrush.CurrentBuildXrSdk}, " +
-                $"HandheldViewer={BuildTiltBrush.CurrentBuildIsHandheldViewer}.");
+                $"HandheldViewer={BuildTiltBrush.CurrentBuildIsHandheldViewer}, " +
+                $"QuestBoundaryless={BuildTiltBrush.CurrentBuildIsQuestBoundaryless}.");
         }
         catch (System.Exception e)
         {

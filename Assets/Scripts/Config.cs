@@ -129,6 +129,8 @@ namespace TiltBrush
         // The sdk mode indicates which SDK that we're using to drive the display.
         public SdkMode m_SdkMode;
 
+        [field: SerializeField] public bool QuestBoundaryless { get; set; }
+
         // Whether or not to just do an automatic profile and then exit.
         public bool m_AutoProfile;
         // How long to wait before starting to profile.

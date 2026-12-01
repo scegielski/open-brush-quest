@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -319,7 +319,10 @@ namespace TiltBrush
         {
             if (OverlayEnabled)
             {
-                GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), m_BlackTexture);
+                if (App.Config?.QuestBoundaryless != true)
+                {
+                    GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), m_BlackTexture);
+                }
                 GUI.DrawTexture(new Rect(Screen.width / 2 - Screen.height / 4, Screen.height / 4,
                     Screen.height / 2, Screen.height / 2), m_GUILogo);
             }

@@ -510,6 +510,7 @@ namespace TiltBrush
         private TrTransform m_xfDropCamReset_RS;
         private bool m_QuestCalibrationEnabled;
         private TrTransform m_GridCalibrationPose = TrTransform.identity;
+        private TrTransform m_UnanchoredCalibrationPose = TrTransform.identity;
         private int m_LastCalibrationGripFrame = -1;
         private bool m_CalibrationWandOnRight;
 
@@ -806,19 +807,33 @@ namespace TiltBrush
             m_LastCalibrationGripFrame = -1;
             if (active)
             {
+                QuestSketchAnchor.StartManualCalibration();
                 App.Scene.disableTiltProtection = false;
                 App.Scene.Pose = CalibratedPose(App.Scene.Pose);
             }
             else
             {
+                TrTransform previous = m_GridCalibrationPose;
                 m_GridCalibrationPose = CalibratedPose(App.Scene.Pose);
                 App.Scene.Pose = m_GridCalibrationPose;
-                var position = m_GridCalibrationPose.translation;
-                PlayerPrefs.SetFloat(kCalibrationPreference + "X", position.x);
-                PlayerPrefs.SetFloat(kCalibrationPreference + "Y", position.y);
-                PlayerPrefs.SetFloat(kCalibrationPreference + "Z", position.z);
-                PlayerPrefs.SetFloat(kCalibrationPreference + "Yaw", m_GridCalibrationPose.rotation.eulerAngles.y);
-                PlayerPrefs.Save();
+                if (App.Config.QuestBoundaryless)
+                {
+                    if (QuestSketchAnchor.FinishManualCalibration(CalibrationMoved(previous, m_GridCalibrationPose)))
+                    {
+                        m_UnanchoredCalibrationPose = m_GridCalibrationPose;
+                        SketchMemoryScript.m_Instance?.MarkUnrecordedChange();
+                        SaveLoadScript.m_Instance?.SketchChanged();
+                    }
+                }
+                else
+                {
+                    var position = m_GridCalibrationPose.translation;
+                    PlayerPrefs.SetFloat(kCalibrationPreference + "X", position.x);
+                    PlayerPrefs.SetFloat(kCalibrationPreference + "Y", position.y);
+                    PlayerPrefs.SetFloat(kCalibrationPreference + "Z", position.z);
+                    PlayerPrefs.SetFloat(kCalibrationPreference + "Yaw", m_GridCalibrationPose.rotation.eulerAngles.y);
+                    PlayerPrefs.Save();
+                }
             }
             EatGrabInput();
             EatGazeObjectInput();
@@ -837,6 +852,34 @@ namespace TiltBrush
             SelectionManager.m_Instance?.UpdateSnapGridVisualization();
         }
 
+        internal bool ApplySketchCalibrationAnchor(Pose roomPose)
+        {
+            if (!IsWorldCalibrationLocked || GridCalibrationActive)
+                return false;
+
+            var pose = CalibratedPose(TrTransform.TRS(roomPose.position, roomPose.rotation,
+                App.Scene.SceneScaleTenths / 10f));
+            // Skater mode has its own physics scene with colliders at the previous room pose.
+            if (CalibrationMoved(App.Scene.Pose, pose) &&
+                m_SketchSurfacePanel.ActiveTool is SkaterTool { IsAnimationTool: false })
+                m_SketchSurfacePanel.EnableDefaultTool();
+
+            m_GridCalibrationPose = App.Scene.Pose = pose;
+            SketchMemoryScript.m_Instance.InitialSketchTransform = pose;
+            return true;
+        }
+
+        internal void ResetSketchCalibrationAnchor()
+        {
+            m_GridCalibrationPose = m_UnanchoredCalibrationPose;
+            if (IsWorldCalibrationLocked && !GridCalibrationActive)
+                App.Scene.Pose = GetRoomResetPose(App.Scene.Pose);
+        }
+
+        private static bool CalibrationMoved(TrTransform previous, TrTransform current) =>
+            (previous.translation - current.translation).sqrMagnitude > 0.000001f ||
+            Quaternion.Angle(previous.rotation, current.rotation) > 0.05f;
+
         private static TrTransform CalibratedPose(TrTransform pose) =>
             TrTransform.TRS(pose.translation, Quaternion.Euler(0f, pose.rotation.eulerAngles.y, 0f), pose.scale);
 
@@ -845,7 +888,8 @@ namespace TiltBrush
             m_QuestCalibrationEnabled = Application.platform == RuntimePlatform.Android &&
                 App.Config.m_SdkMode == SdkMode.UnityXR &&
                 SystemInfo.deviceModel.Contains("Quest", StringComparison.OrdinalIgnoreCase);
-            if (!m_QuestCalibrationEnabled)
+            // Legacy preferences describe a Stage-space pose. Boundaryless runs in local floor space.
+            if (!m_QuestCalibrationEnabled || App.Config.QuestBoundaryless)
                 return;
 
             var position = new Vector3(PlayerPrefs.GetFloat(kCalibrationPreference + "X"),
@@ -1068,6 +1112,12 @@ namespace TiltBrush
             }
         }
 
+        private void OnDestroy()
+        {
+            if (m_Instance == this)
+                QuestSketchAnchor.Shutdown();
+        }
+
         public void OnEnable()
         {
             // This needs to run before other tools initialize, which is why it's running in OnEnable.
@@ -1103,6 +1153,7 @@ namespace TiltBrush
             m_RotationCursor.gameObject.SetActive(false);
 
             RestoreGridCalibration();
+            QuestSketchAnchor.Initialize();
             ResetGrabbedPose();
             m_SketchOrigin = m_SketchSurface.transform.position;
 

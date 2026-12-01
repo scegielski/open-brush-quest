@@ -14,10 +14,12 @@ internal static class AndroidStoreManifest
     private const string ToolsNamespace = "http://schemas.android.com/tools";
 
     internal static void Configure(XmlDocument doc, bool metaStore, bool androidXr,
-        bool scopedStorage = false, bool handheldViewer = false)
+        bool scopedStorage = false, bool handheldViewer = false, bool questBoundaryless = false)
     {
         if (handheldViewer && (metaStore || androidXr))
             throw new InvalidOperationException("Handheld Viewer cannot use a headset store configuration.");
+        if (questBoundaryless && (androidXr || handheldViewer))
+            throw new InvalidOperationException("Boundaryless requires a Meta Quest OpenXR build.");
         if (metaStore && scopedStorage)
             throw new InvalidOperationException("Scoped storage must use a separate build from the Meta store flavor.");
         var root = doc.DocumentElement ?? throw new InvalidOperationException("Missing Android manifest.");
@@ -75,6 +77,21 @@ internal static class AndroidStoreManifest
             GetOrCreate(doc, root, "uses-permission", "com.picovr.permission.HAND_TRACKING");
             SetMetadata(doc, app, "handtracking", "1");
             SetMetadata(doc, app, "controller", "1");
+        }
+
+        if (questBoundaryless)
+        {
+            var boundaryless = GetOrCreate(doc, root, "uses-feature", "com.oculus.feature.BOUNDARYLESS_APP");
+            SetAndroid(boundaryless, "required", "true");
+
+            var passthrough = GetOrCreate(doc, root, "uses-feature", "com.oculus.feature.PASSTHROUGH");
+            SetAndroid(passthrough, "required", "true");
+            passthrough.SetAttribute("replace", ToolsNamespace, "android:required");
+
+            GetOrCreate(doc, root, "uses-permission", "com.oculus.permission.USE_ANCHOR_API");
+            // Boundaryless and contextual boundary visibility are mutually exclusive on Quest.
+            GetOrCreate(doc, root, "uses-permission", "com.oculus.permission.BOUNDARY_VISIBILITY")
+                .SetAttribute("node", ToolsNamespace, "remove");
         }
 
         // AndroidXR derives hardware requirements from the foveation feature's extension list,

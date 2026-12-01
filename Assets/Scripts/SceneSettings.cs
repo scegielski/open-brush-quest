@@ -199,7 +199,7 @@ namespace TiltBrush
             get { return RenderSettings.skybox != null && m_InGradient; }
             set
             {
-                if (value == InGradient) { return; }
+                if (value == InGradient || (value && App.Config?.QuestBoundaryless == true)) { return; }
                 if (value)
                 {
                     TransitionToGradient();
@@ -219,6 +219,7 @@ namespace TiltBrush
 
         public void LoadCustomSkybox(string filename)
         {
+            if (App.Config?.QuestBoundaryless == true) { return; }
             m_CustomSkyboxTextureName = filename;
             int loadVersion = ++m_CustomSkyboxLoadVersion;
             Texture2D tex = null;
@@ -341,6 +342,7 @@ namespace TiltBrush
         // note: this takes in the full file path, instead of just the name
         public void LoadCustomSkyboxFromCache(string filepath)
         {
+            if (App.Config?.QuestBoundaryless == true) { return; }
             Texture2D tex = ImageCache.LoadImageCache(filepath);
 
             if (tex == null)
@@ -511,7 +513,7 @@ namespace TiltBrush
             m_CustomFogDensity = custom.FogDensity;
             m_CustomReflectionIntensity = custom.ReflectionIntensity;
 
-            bool hasCustomGradient = custom.GradientColors != null;
+            bool hasCustomGradient = App.Config?.QuestBoundaryless != true && custom.GradientColors != null;
             if (hasCustomGradient)
             {
                 m_SkyColorA = custom.GradientColors[0];
@@ -563,7 +565,8 @@ namespace TiltBrush
             }
 
             //fade out scene
-            m_InterimValues.m_ClearColor = Color.Lerp(m_CurrentValues.m_ClearColor, Color.black, m_TransitionValue);
+            m_InterimValues.m_ClearColor = App.Config?.QuestBoundaryless == true
+                ? Color.clear : Color.Lerp(m_CurrentValues.m_ClearColor, Color.black, m_TransitionValue);
             m_InterimValues.m_AmbientColor = Color.Lerp(m_CurrentValues.m_AmbientColor, Color.black, m_TransitionValue);
             m_InterimValues.m_FogColor = Color.Lerp(m_CurrentValues.m_FogColor, Color.black, m_TransitionValue);
             m_InterimValues.m_ReflectionIntensity = Mathf.Lerp(m_CurrentValues.m_ReflectionIntensity, 0.0f, m_TransitionValue);
@@ -630,7 +633,11 @@ namespace TiltBrush
 
             // Set the reflection cubemap
             RenderSettings.customReflection = rDesired.m_ReflectionCubemap;
-            if (!m_LoadingCustomEnvironment)
+            if (App.Config?.QuestBoundaryless == true)
+            {
+                RenderSettings.skybox = null;
+            }
+            else if (!m_LoadingCustomEnvironment)
             {
                 if (rDesired.m_SkyboxCubemap)
                 {
@@ -935,11 +942,12 @@ namespace TiltBrush
             bool hasCustomLights = false,
             bool skipFade = false)
         {
-            m_SkipFade = skipFade;
-            if (m_RequestInstantSceneSwitch > 0)
+            bool questBoundaryless = App.Config?.QuestBoundaryless == true;
+            if (questBoundaryless)
             {
-                m_SkipFade = true;
+                env = EnvironmentCatalog.m_Instance.DefaultEnvironment;
             }
+            m_SkipFade = skipFade || questBoundaryless || m_RequestInstantSceneSwitch > 0;
             bool bEnvironmentModified =
                 LightsControlScript.m_Instance.LightsChanged || SceneSettings.m_Instance.EnvironmentChanged;
             if (env == null)
@@ -1032,6 +1040,7 @@ namespace TiltBrush
 
         public void TransitionToGradient()
         {
+            if (App.Config?.QuestBoundaryless == true) { return; }
             if (!m_FadingOutGradient)
             {
                 RenderSettings.skybox = Instantiate(m_SkyboxMaterial);

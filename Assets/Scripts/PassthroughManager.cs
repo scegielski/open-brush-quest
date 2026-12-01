@@ -63,7 +63,7 @@ namespace TiltBrush
             if (App.VrSdk.PassthroughMode == PassthroughMode.FBPassthrough)
             {
                 m_PassthroughLayer.enabled = true;
-                if (METABoundaryVisibility.FeatureEnabled)
+                if (METABoundaryVisibility.FeatureEnabled && App.Config?.QuestBoundaryless != true)
                 {
                     METABoundaryVisibility.SuppressBoundaryVisibility(false);
                 }

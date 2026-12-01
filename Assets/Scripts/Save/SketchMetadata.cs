@@ -848,6 +848,8 @@ namespace TiltBrush
         public string[] RequiredCapabilities { get; set; }
         public TrTransform ThumbnailCameraTransformInRoomSpace = TrTransform.identity;
         public TrTransform SceneTransformInRoomSpace = TrTransform.identity;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Guid? CalibrationAnchorId { get; set; }
         public int FloorHeightHalfInches;
         public int ConstructionPlaneOffsetHalfInches;
         public int SceneScaleTenths;

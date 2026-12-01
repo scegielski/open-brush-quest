@@ -989,6 +989,7 @@ namespace TiltBrush
         public void ClearMemory()
         {
             SketchClearing?.Invoke();
+            QuestSketchAnchor.Clear();
             PointerManager.m_Instance?.MainPointer?.ClearToolScriptPreview();
             if (m_ScenePlayback != null)
             {

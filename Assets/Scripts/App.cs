@@ -1137,7 +1137,8 @@ namespace TiltBrush
                         // Call ContinueDrawingFromMemory() unless we are rendering ODS, in which case we don't want
                         // to animate the strokes until the renderer has actually started.
                         bool bContinueDrawing = true;
-                        if (Config.m_SdkMode != SdkMode.Ods || m_OdsPivot.GetComponent<OdsDriver>().IsRendering)
+                        if (!QuestSketchAnchor.IsLocating &&
+                            (Config.m_SdkMode != SdkMode.Ods || m_OdsPivot.GetComponent<OdsDriver>().IsRendering))
                         {
                             bContinueDrawing = SketchMemoryScript.m_Instance.ContinueDrawingFromMemory();
                         }
@@ -1156,7 +1157,7 @@ namespace TiltBrush
                         // Allow extra frames to complete fade to black.
                         // Required for OVR to position the overlay because it only does so once the transition
                         // is complete.
-                        if (m_QuickloadStallFrames-- < 0)
+                        if (m_QuickloadStallFrames-- < 0 && !QuestSketchAnchor.IsLocating)
                         {
                             bool bContinueDrawing = SketchMemoryScript.m_Instance.ContinueDrawingFromMemory();
                             if (!bContinueDrawing)

@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -48,8 +48,9 @@ namespace TiltBrush
 #if ZAPBOX_SUPPORTED
                 return m_PassthroughEnvironment;
 #else
-                if (Application.platform == RuntimePlatform.Android &&
-                    App.VrSdk.PassthroughMode != PassthroughMode.None)
+                if (App.Config?.QuestBoundaryless == true ||
+                    (Application.platform == RuntimePlatform.Android &&
+                     App.VrSdk.PassthroughMode != PassthroughMode.None))
                 {
                     return m_PassthroughEnvironment;
                 }

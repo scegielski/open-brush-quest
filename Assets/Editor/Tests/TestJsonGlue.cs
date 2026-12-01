@@ -87,6 +87,16 @@ namespace TiltBrush
         }
 
         [Test]
+        public void CalibrationAnchorIdRoundTripsAndIsOptional()
+        {
+            var id = Guid.Parse("73c10c23-57e1-400f-8e5d-fce880ca486a");
+            string anchored = Serialize(new SketchMetadata { CalibrationAnchorId = id });
+            Assert.That(Deserialize<SketchMetadata>(anchored).CalibrationAnchorId, Is.EqualTo(id));
+            Assert.That(Deserialize<SketchMetadata>("{}").CalibrationAnchorId, Is.Null);
+            Assert.That(Serialize(new SketchMetadata()), Does.Not.Contain(nameof(SketchMetadata.CalibrationAnchorId)));
+        }
+
+        [Test]
         public void TestReadTrTransform()
         {
             var xf = Deserialize<TrTransform>("[ [0,1,0], [0,0,0,1], 3]");

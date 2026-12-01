@@ -858,6 +858,7 @@ namespace TiltBrush
                         gdInfo.SourceId = jsonData.SourceId;
                     }
                     m_LastSceneFile = fileInfo;
+                    QuestSketchAnchor.RestoreAsync(jsonData.CalibrationAnchorId).AsAsyncVoid();
                 }
             }
 

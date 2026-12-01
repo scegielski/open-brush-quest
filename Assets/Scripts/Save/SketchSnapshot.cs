@@ -17,6 +17,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using UnityEngine;
 using Newtonsoft.Json;
 using Unity.SharpZipLib.Zip;
@@ -103,6 +104,7 @@ namespace TiltBrush
 
         private IEnumerator<Timeslice> TimeslicedConstructor()
         {
+            var calibrationAnchor = m_SelectedOnly ? null : QuestSketchAnchor.SaveAsync();
             System.Diagnostics.Stopwatch stopwatch = new System.Diagnostics.Stopwatch();
             stopwatch.Start();
             long maxTicks =
@@ -150,6 +152,23 @@ namespace TiltBrush
                 // Reverse the temporary bake, including peer movement and selection join baselines,
                 // without adding a command to undo history, even if capture fails or is disposed.
                 deselectCommand?.Undo();
+            }
+
+            if (calibrationAnchor != null)
+            {
+                while (!calibrationAnchor.IsCompleted)
+                {
+                    yield return null;
+                }
+                if (calibrationAnchor.Status == TaskStatus.RanToCompletion)
+                {
+                    m_Metadata.CalibrationAnchorId = calibrationAnchor.Result;
+                }
+                else if (calibrationAnchor.IsFaulted)
+                {
+                    // Preserve the sketch even if the headset cannot save the physical location.
+                    Debug.LogWarning($"Could not save calibration anchor: {calibrationAnchor.Exception.GetBaseException().Message}");
+                }
             }
         }
 

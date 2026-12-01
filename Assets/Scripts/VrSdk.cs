@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -184,6 +184,12 @@ namespace TiltBrush
                     {
                         rendering.PrepareSession(quality);
                     }
+                    if (App.Config.QuestBoundaryless &&
+                        XRGeneralSettings.Instance.Manager.activeLoader is OpenXRLoader)
+                    {
+                        // Recenterable Floor uses LOCAL_FLOOR. STAGE can require a saved boundary.
+                        OpenXRSettings.SetAllowRecentering(true);
+                    }
                     XRGeneralSettings.Instance?.Manager?.StartSubsystems();
                 }
             }
@@ -229,6 +235,11 @@ namespace TiltBrush
                 }
 
                 SetPassthroughStrategy();
+                if (App.Config.QuestBoundaryless)
+                {
+                    m_VrCamera.clearFlags = CameraClearFlags.SolidColor;
+                    m_VrCamera.backgroundColor = Color.clear;
+                }
             }
             else if (App.Config.m_SdkMode == SdkMode.Monoscopic)
             {
@@ -257,11 +268,12 @@ namespace TiltBrush
             // Handheld AR and no-headset builds may omit the OpenXR native plugin.
             if (XRGeneralSettings.Instance?.Manager?.activeLoader is OpenXRLoader loader)
             {
-                OpenXRSettings.SetAllowRecentering(false);
+                bool questBoundaryless = App.Config.QuestBoundaryless;
+                OpenXRSettings.SetAllowRecentering(questBoundaryless);
                 // Quest construction uses the calibrated floor as room Y=0.
                 if (Application.platform == RuntimePlatform.Android && PassthroughMode == PassthroughMode.FBPassthrough &&
                     loader.GetLoadedSubsystem<XRInputSubsystem>() is { } input &&
-                    input.GetTrackingOriginMode() != TrackingOriginModeFlags.Floor &&
+                    (questBoundaryless || input.GetTrackingOriginMode() != TrackingOriginModeFlags.Floor) &&
                     m_VrCamera.GetComponentInParent<XROrigin>() is { } origin)
                 {
                     origin.RequestedTrackingOriginMode = XROrigin.TrackingOriginMode.Floor;

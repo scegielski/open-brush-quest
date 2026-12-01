@@ -172,10 +172,12 @@ static class BuildTiltBrush
         public List<CopyRequest> copyRequests;
         public XrSdkMode xrSdk;
         public bool scopedStorage;
+        public bool questBoundaryless;
     }
     static PostBuildInfo m_forPostBuild;
     internal static XrSdkMode CurrentBuildXrSdk => m_forPostBuild?.xrSdk ?? GuiSelectedSdk;
     internal static bool CurrentBuildUsesScopedStorage => m_forPostBuild?.scopedStorage ?? false;
+    internal static bool CurrentBuildIsQuestBoundaryless => m_forPostBuild?.questBoundaryless ?? false;
     internal static bool CurrentBuildIsHandheldViewer =>
         IsHandheldViewer(BuildTarget.Android, CurrentBuildXrSdk);
 
@@ -721,7 +723,7 @@ static class BuildTiltBrush
     //   -btb-increment-bundle-version  Increment PlayerSettings "bundleVersionCode"; use this
     //                       when uploading a build. [This is no longer used]
     //   -btb-android-target-sdk VERSION  Temporarily override Android targetSdkVersion.
-    //   -btb-quest-rendering  Use the Quest rendering configuration for an Android OpenXR APK.
+    //   -btb-quest-rendering  Build the passthrough-only Quest OpenXR APK.
     //
     [PublicAPI]
     static void CommandLine()
@@ -1472,7 +1474,12 @@ static class BuildTiltBrush
             EnableRequiredFeature<UnityEngine.XR.OpenXR.Features.MetaQuestSupport.MetaQuestFeature>(settings);
 #endif
             if (tiltOptions.QuestRendering)
+            {
+                DisableFeature<OpenXR.Extensions.METABoundaryVisibility>(settings);
+                EnableRequiredFeature<OpenXR.Extensions.FBPassthrough>(settings);
+                EnableRequiredFeature<TiltBrush.QuestSpatialAnchors>(settings);
                 SetOptimizeBufferDiscards(settings, true);
+            }
         }
 
         static void SetOptimizeBufferDiscards(UnityEngine.XR.OpenXR.OpenXRSettings settings, bool enabled)
@@ -2125,6 +2132,7 @@ static class BuildTiltBrush
             var config = App.Config;
             config.m_SdkMode = SdkMode.UnityXR;
             config.m_AutoProfile = tiltOptions.AutoProfile;
+            config.QuestBoundaryless = tiltOptions.QuestRendering;
             config.m_BuildStamp = stamp;
             //config.OnValidate(xrSdk, TargetToGroup(target));
             config.DoBuildTimeConfiguration(target);
@@ -2250,6 +2258,7 @@ static class BuildTiltBrush
                 {
                     xrSdk = xrSdk,
                     scopedStorage = tiltOptions.AndroidScopedStorage,
+                    questBoundaryless = tiltOptions.QuestRendering,
                     copyRequests = copyRequests
                 };
 

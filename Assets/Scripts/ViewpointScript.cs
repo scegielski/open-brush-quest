@@ -1,4 +1,4 @@
-﻿// Copyright 2020 The Tilt Brush Authors
+// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -124,6 +124,11 @@ namespace TiltBrush
 
         public void SetOverlayToBlack()
         {
+            if (App.Config?.QuestBoundaryless == true)
+            {
+                m_FullScreenOverlay.enabled = false;
+                return;
+            }
             m_FullScreenOverlay.material.color = Color.black;
             m_FullScreenFadeAmount = 1.0f;
             m_FullScreenFadeState = FullScreenFadeState.Default;
@@ -228,6 +233,7 @@ namespace TiltBrush
         // speed must be > 0
         public void FadeToColor(Color overlayColor, float speed)
         {
+            if (App.Config?.QuestBoundaryless == true) { return; }
             m_FullScreenFadeAmount = 0.0f;
             m_FullScreenTargetColor = overlayColor;
             m_FullScreenFadeSpeed = speed;
