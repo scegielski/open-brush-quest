@@ -850,6 +850,8 @@ namespace TiltBrush
         public TrTransform SceneTransformInRoomSpace = TrTransform.identity;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public Guid? CalibrationAnchorId { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public TrTransform? SkaterStartPose { get; set; }
         public int FloorHeightHalfInches;
         public int ConstructionPlaneOffsetHalfInches;
         public int SceneScaleTenths;

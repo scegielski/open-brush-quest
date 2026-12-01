@@ -26342,7 +26342,7 @@ MonoBehaviour:
   - m_PanelPrefab: {fileID: 162374, guid: 1cb57c13fa6b529488ff10d4d47cd359, type: 3}
     m_ModeVr: 1
     m_ModeMono: 1
-    m_ModeQuest: 1
+    m_ModeQuest: 0
     m_Basic: 1
     m_Advanced: 1
     m_ViewOnly: 0

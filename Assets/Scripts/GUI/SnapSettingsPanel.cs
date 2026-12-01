@@ -38,6 +38,12 @@ namespace TiltBrush
         private static bool? s_ShowGrid;
         private const string kShowConstructionPlanePreference = "ShowConstructionPlane";
         private static bool? s_ShowConstructionPlane;
+        private const string kAnchorToGeometryPreference = "BuildPlaneAnchorToGeometry";
+        private const string kOrientToGeometryPreference = "BuildPlaneOrientToGeometry";
+        private static bool? s_AnchorToGeometry;
+        private static bool? s_OrientToGeometry;
+        private const string kSnapToSlabPreference = "BuildPlaneSnapPointsToSlab";
+        private static bool? s_SnapToSlab;
 
         [SerializeField] private TextActionButton m_CalibrationButton;
         [SerializeField] private TextMeshPro m_CalibrationHint;
@@ -47,6 +53,9 @@ namespace TiltBrush
         [SerializeField] private TextActionButton m_ShowHeightButton;
         [SerializeField] private TextActionButton m_ShowGridButton;
         [SerializeField] private TextActionButton m_ShowConstructionPlaneButton;
+        [SerializeField] private TextActionButton m_AnchorToGeometryButton;
+        [SerializeField] private TextActionButton m_OrientToGeometryButton;
+        [SerializeField] private TextActionButton m_SnapToSlabButton;
         [SerializeField] private TextMeshPro m_SceneScaleValue;
         [SerializeField] private ActionButton m_SceneScaleDecrease;
         [SerializeField] private ActionButton m_SceneScaleIncrease;
@@ -64,6 +73,12 @@ namespace TiltBrush
         public static bool ShowGrid => s_ShowGrid ??= PlayerPrefs.GetInt(kShowGridPreference, 0) != 0;
         internal static bool ShowConstructionPlane =>
             s_ShowConstructionPlane ??= PlayerPrefs.GetInt(kShowConstructionPlanePreference, 0) != 0;
+        internal static bool AnchorToGeometry =>
+            s_AnchorToGeometry ??= PlayerPrefs.GetInt(kAnchorToGeometryPreference, 0) != 0;
+        internal static bool OrientToGeometry =>
+            s_OrientToGeometry ??= PlayerPrefs.GetInt(kOrientToGeometryPreference, 0) != 0;
+        internal static bool SnapToSlab =>
+            s_SnapToSlab ??= PlayerPrefs.GetInt(kSnapToSlabPreference, 0) != 0;
 
         public override void InitPanel()
         {
@@ -74,6 +89,9 @@ namespace TiltBrush
                 m_ShowHeightLabel = m_ShowHeightButton.GetComponentInChildren<TextMeshPro>();
             m_ShowGridButton?.SetButtonSelected(ShowGrid);
             UpdateConstructionPlaneToggle();
+            m_AnchorToGeometryButton?.SetButtonSelected(AnchorToGeometry);
+            m_OrientToGeometryButton?.SetButtonSelected(OrientToGeometry);
+            m_SnapToSlabButton?.SetButtonSelected(SnapToSlab);
             RefreshReadouts();
         }
 
@@ -115,6 +133,33 @@ namespace TiltBrush
             PlayerPrefs.Save();
             UpdateConstructionPlaneToggle();
             SelectionManager.m_Instance?.UpdateSnapGridVisualization();
+        }
+
+        public void ToggleAnchorToGeometry()
+        {
+            bool value = !AnchorToGeometry;
+            s_AnchorToGeometry = value;
+            PlayerPrefs.SetInt(kAnchorToGeometryPreference, value ? 1 : 0);
+            PlayerPrefs.Save();
+            m_AnchorToGeometryButton.SetButtonSelected(value);
+        }
+
+        public void ToggleOrientToGeometry()
+        {
+            bool value = !OrientToGeometry;
+            s_OrientToGeometry = value;
+            PlayerPrefs.SetInt(kOrientToGeometryPreference, value ? 1 : 0);
+            PlayerPrefs.Save();
+            m_OrientToGeometryButton.SetButtonSelected(value);
+        }
+
+        public void ToggleSnapToSlab()
+        {
+            bool value = !SnapToSlab;
+            s_SnapToSlab = value;
+            PlayerPrefs.SetInt(kSnapToSlabPreference, value ? 1 : 0);
+            PlayerPrefs.Save();
+            m_SnapToSlabButton.SetButtonSelected(value);
         }
 
         private void UpdateConstructionPlaneToggle()
@@ -255,8 +300,7 @@ namespace TiltBrush
                 m_CalibrationButton.SetButtonAvailable(available);
             m_CalibrationButton.SetButtonSelected(active);
             m_CalibrationLabel.text = active ? "Finish" : "Calibrate";
-            m_CalibrationHint.text = active ? "Follow the arrow to the origin\nOne grip moves. Two rotate." :
-                available ? "One grip to move\nTwo grips to rotate" : "";
+            m_CalibrationHint.text = active ? "Follow the arrow to the origin\nOne grip moves. Two rotate." : "";
             m_CalibrationState = state;
         }
 

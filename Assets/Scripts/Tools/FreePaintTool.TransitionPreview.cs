@@ -23,6 +23,52 @@ namespace TiltBrush
         private bool m_TransitionHeadingLocked;
         private bool m_TransitionHeadingTracked;
         private string m_TransitionPreviewStatus;
+        private float m_NextTransitionSurfaceQuery;
+        private bool m_PreviewSurfaceOrientation;
+        private Plane m_PreviewSurfaceBase;
+        private readonly SplineStrokePicker m_ConstructionSurfacePicker = new();
+
+        private Plane FindTransitionSurfaceBase(CanvasScript canvas, Vector3 coping)
+        {
+            if (!SnapSettingsPanel.AnchorToGeometry || SketchMemoryScript.m_Instance == null)
+                return default;
+
+            var roomFromCanvas = canvas.Pose;
+            var ray = new Ray(roomFromCanvas * coping, roomFromCanvas.rotation * Vector3.down);
+            float depth = kSplineSelectReach;
+            Vector3 normal = Vector3.zero;
+            m_ConstructionSurfacePicker.BeginQuery();
+            foreach (var stroke in SketchMemoryScript.m_Instance.GetMemoryList)
+            {
+                if (stroke != m_EditableSpline && stroke.IsGeometryEnabled &&
+                    m_ConstructionSurfacePicker.TryHitConstructionSurface(stroke, ray, ref depth, out var hitNormal))
+                    normal = hitNormal;
+            }
+
+            if (normal == Vector3.zero)
+                return default;
+            return new Plane(SnapSettingsPanel.OrientToGeometry
+                    ? Quaternion.Inverse(roomFromCanvas.rotation) * normal : Vector3.up,
+                roomFromCanvas.inverse * ray.GetPoint(depth));
+        }
+
+        private Plane PreviewPlacementSurface(CanvasScript canvas, Vector3 coping)
+        {
+            if (!SnapSettingsPanel.AnchorToGeometry)
+            {
+                m_NextTransitionSurfaceQuery = 0f;
+                return default;
+            }
+            bool orient = SnapSettingsPanel.OrientToGeometry;
+            if (Time.unscaledTime >= m_NextTransitionSurfaceQuery || orient != m_PreviewSurfaceOrientation)
+            {
+                // Keep a live preview while aiming without traversing the existing meshes every frame.
+                m_PreviewSurfaceBase = FindTransitionSurfaceBase(canvas, coping);
+                m_PreviewSurfaceOrientation = orient;
+                m_NextTransitionSurfaceQuery = Time.unscaledTime + 0.08f;
+            }
+            return m_PreviewSurfaceBase;
+        }
 
         private Quaternion SnapTransitionAngle(Quaternion heading, CanvasScript canvas)
         {
@@ -59,7 +105,8 @@ namespace TiltBrush
                 controls?.BuildPlanePlacementActive != true;
             Camera camera = painting && App.VrSdk != null ? App.VrSdk.GetVrCamera() : null;
             var canvas = painting ? App.ActiveCanvas : null;
-            if (canvas == null || camera == null || pointer?.CurrentBrush == null)
+            if (canvas == null || camera == null || pointer?.CurrentBrush == null ||
+                BrushCatalog.IsSkaterStartBrush(pointer.CurrentBrush))
             {
                 HideTransitionPreviewRenderers();
                 m_TransitionPreviewStatus = "Waiting for a drawing tool, sketch, or view";
@@ -77,8 +124,9 @@ namespace TiltBrush
                 (m_SplineAction is SplineAction.MoveAndRotate or SplineAction.DeckDepth or SplineAction.Append
                     or SplineAction.Delete ? m_HoveredSplineKnot : -1);
             bool useKnot = spline && knotIndex >= 0 && knotIndex < m_SplineKnots.Count;
+            bool previewInsertion = spline && m_SplineAction == SplineAction.Insert && m_SplineInsertTarget >= 0;
             Vector3 drawingPoint = useKnot ? m_SplineKnots[knotIndex].translation :
-                canvasFromRoom * pointer.transform.position;
+                previewInsertion ? m_SplineInsertPreview.localPosition : canvasFromRoom * pointer.transform.position;
             bool movingKnot = spline && m_SplineAction == SplineAction.MoveAndRotate;
             bool hidePreview = m_ToolHidden || controls?.IsBrushPointingAtPanel() == true ||
                 (spline && (UsesSplinePicking || movingKnot && !useKnot));
@@ -103,6 +151,8 @@ namespace TiltBrush
             var controller = canvasFromRoom * controllerPose;
             var brush = pointer.CurrentBrushScript as TransitionBrush;
             Vector3 coping = spline || brush != null ? drawingPoint : controller.translation;
+            Plane surfaceBase = !spline || hidePreview ? default :
+                useKnot ? m_SplineKnotSurfaces[knotIndex] : PreviewPlacementSurface(canvas, coping);
             Quaternion? lockedOrientation = spline
                 ? TransitionBrush.GetSavedOrientation(editedTransition) : brush?.StrokeOrientation;
             Quaternion? knotOrientation = null;
@@ -118,7 +168,17 @@ namespace TiltBrush
                     knotOrientation = knot.rotation;
                 else if (SplineUsesHeadingOffsets)
                     knotOrientation = knot.rotation *
-                        (GetSplineTransitionTangent(knotIndex * SplineCurve.SamplesPerSegment) ?? Quaternion.identity);
+                        (GetSplineTransitionTangent(knotIndex * SplineCurve.SamplesPerSegment, surfaceBase.normal) ??
+                            Quaternion.identity);
+            }
+            if (previewInsertion && (SplineTracksTransitionHeading || SplineUsesHeadingOffsets))
+            {
+                var (heading, _) = SplineCurve.SampleInsertionSettings(
+                    m_SplineKnots, m_SplineInsertTarget, m_SplineClosed, m_SplineInsertionT);
+                int sample = Mathf.RoundToInt((m_SplineInsertTarget - 1 + m_SplineInsertionT) * SplineCurve.SamplesPerSegment);
+                knotOrientation = SplineUsesHeadingOffsets
+                    ? heading * (GetSplineTransitionTangent(sample, surfaceBase.normal) ?? Quaternion.identity)
+                    : heading;
             }
             m_TransitionHeadingTracked = !spline && brush != null && brush.TrackControllerForNewStroke;
             m_DisplayedTransitionOrientation = m_TransitionHeadingTracked ? brush.CurrentControllerOrientation :
@@ -146,7 +206,8 @@ namespace TiltBrush
                 turns &= 2;
                 int sample = useKnot ? knotIndex * SplineCurve.SamplesPerSegment :
                     editedTransition != null ? NearestTransitionPreviewSample(coping) : m_SplineSamples.Count - 1;
-                m_DisplayedTransitionOrientation = GetSplineTransitionTangent(sample) ?? m_DisplayedTransitionOrientation;
+                m_DisplayedTransitionOrientation = GetSplineTransitionTangent(sample, surfaceBase.normal) ??
+                    m_DisplayedTransitionOrientation;
             }
             float deckScale = editedTransition?.m_BrushScale ??
                 (spline ? 1f : brush?.POINTER_TO_LOCAL ?? canvasFromRoom.scale);
@@ -157,19 +218,35 @@ namespace TiltBrush
                 (spline ? SplineFinish : brush?.NewStrokeFinish ?? NewTransitionFinish);
             DrawTransitionPreview(roomFromCanvas, coping, m_DisplayedTransitionOrientation * Vector3.forward, inches,
                 turns, options, parent, deckDepth, deckScale, movingKnot ? null : heightViewer,
-                App.Scene.ConstructionBaseFor(editedTransition), steelDiameterInches, finish, floorHeight);
+                App.Scene.ConstructionBaseFor(editedTransition), steelDiameterInches, finish, floorHeight, surfaceBase);
             if (movingKnot)
-                DrawBrushHeightLabel(roomFromCanvas, drawingPoint, floorHeight, heightViewer, parent);
+                DrawBrushHeightLabel(roomFromCanvas, drawingPoint, floorHeight, heightViewer, parent, surfaceBase);
         }
 
-        private Quaternion? GetSplineTransitionTangent(int sample)
+        private Quaternion? GetSplineTransitionTangent(int sample, Vector3 surfaceNormal)
         {
-            if (m_SplineSamples.Count < 2)
+            int last = m_SplineSamples.Count - 1;
+            if (last < 1)
                 return null;
-            int index = Mathf.Clamp(sample, 0, m_SplineSamples.Count - 1);
-            Vector3 heading = SplineCurve.GetAutoOrientation(m_SplineSamples, index, m_SplineClosed) * Vector3.forward;
-            heading.y = 0f;
-            return heading.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(heading, Vector3.up) : null;
+            int index = Mathf.Clamp(sample, 0, last);
+            if (surfaceNormal == Vector3.zero || surfaceNormal.Equals(Vector3.up))
+            {
+                Vector3 horizontal = SplineCurve.GetAutoOrientation(m_SplineSamples, index, m_SplineClosed) * Vector3.forward;
+                horizontal.y = 0f;
+                return horizontal.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(horizontal, Vector3.up) : null;
+            }
+
+            // Match the solid sweep by averaging tangents in the floor plane.
+            int span = Mathf.Min(3, Mathf.Max(1, (last - 1) / 2));
+            int previous = m_SplineClosed ? (index - span + last) % last : Mathf.Max(0, index - span);
+            int next = m_SplineClosed ? (index + span) % last : Mathf.Min(last, index + span);
+            Vector3 position = m_SplineSamples[index].translation;
+            Vector3 incoming = Vector3.ProjectOnPlane(position - m_SplineSamples[previous].translation, surfaceNormal).normalized;
+            Vector3 outgoing = Vector3.ProjectOnPlane(m_SplineSamples[next].translation - position, surfaceNormal).normalized;
+            Vector3 heading = (incoming + outgoing).normalized;
+            if (heading == Vector3.zero)
+                heading = outgoing == Vector3.zero ? incoming : outgoing;
+            return heading == Vector3.zero ? null : Quaternion.LookRotation(heading, surfaceNormal);
         }
 
         private int NearestTransitionPreviewSample(Vector3 position)
@@ -201,8 +278,18 @@ namespace TiltBrush
             float inches, int quarterTurns, TransitionBrush.SurfaceOptions options, Transform parent = null,
             float deckDepthInches = TransitionBrush.DefaultDeckDepthInches, float deckScale = 1f, Transform viewer = null,
             float floorHeight = 0f, float steelDiameterInches = TransitionBrush.DefaultSteelDiameterInches,
-            TransitionFinishSettings finish = default, float? heightReference = null)
+            TransitionFinishSettings finish = default, float? heightReference = null, Plane surfaceBase = default)
         {
+            Vector3 copingInCanvas = coping;
+            float labelFloor = heightReference ?? floorHeight;
+            Quaternion toCanvas = TransitionBrush.SurfaceBaseRotation(surfaceBase);
+            if (surfaceBase.normal != Vector3.zero)
+            {
+                var toFloor = Quaternion.Inverse(toCanvas);
+                coping = toFloor * coping;
+                heading = Vector3.ProjectOnPlane(toFloor * heading, Vector3.up).normalized;
+                floorHeight = -surfaceBase.distance;
+            }
             float height = coping.y - floorHeight;
             if (height <= 0f)
             {
@@ -222,7 +309,7 @@ namespace TiltBrush
             Vector3 across = TransitionBrush.Across(heading, quarterTurns);
             var profile = new TransitionBrush.SurfaceProfile(height, radius, deckDepth, poolCoping);
             Vector3 ToRoom(Vector2 sample) => roomFromCanvas *
-                (new Vector3(coping.x, sample.y + floorHeight, coping.z) + across * sample.x);
+                (toCanvas * (new Vector3(coping.x, sample.y + floorHeight, coping.z) + across * sample.x));
             for (int row = 0; row < m_TransitionPreviewPoints.Length; row++)
             {
                 Vector2 sample = TransitionBrush.PreviewPoint(options, profile, row, height, deckScale, deckDepth,
@@ -249,7 +336,7 @@ namespace TiltBrush
             {
                 m_SteelPreviewLine.enabled = false;
             }
-            DrawBrushHeightLabel(roomFromCanvas, coping, heightReference ?? floorHeight, viewer, parent);
+            DrawBrushHeightLabel(roomFromCanvas, copingInCanvas, labelFloor, viewer, parent, surfaceBase);
 
             m_TransitionPreviewStatus = "Full-size solid cross-section";
         }
@@ -265,7 +352,7 @@ namespace TiltBrush
         }
 
         internal void DrawBrushHeightLabel(TrTransform roomFromCanvas, Vector3 drawingPoint, float floorHeight,
-            Transform viewer, Transform parent = null)
+            Transform viewer, Transform parent = null, Plane surfaceBase = default)
         {
             if (viewer == null)
             {
@@ -276,7 +363,11 @@ namespace TiltBrush
 
             if (m_BrushHeightLabel == null)
                 CreateBrushHeightLabel(parent != null ? parent : transform);
-            float height = drawingPoint.y - floorHeight;
+            // Intersect the saved plane directly below the point, so height is vertical even on a slope.
+            float up = surfaceBase.normal.y;
+            float height = Mathf.Abs(up) > 1e-5f
+                ? surfaceBase.GetDistanceToPoint(drawingPoint) / up
+                : drawingPoint.y - floorHeight;
             int heightHalfInches = Mathf.RoundToInt(2f * height / TransitionBrush.UnitsPerInch);
             if (heightHalfInches != m_PreviewHeightHalfInches)
             {

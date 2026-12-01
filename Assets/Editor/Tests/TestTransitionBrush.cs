@@ -330,6 +330,22 @@ namespace TiltBrush
                 Assert.That(line.enabled, Is.True);
                 Assert.That(tube.enabled, Is.False);
                 Assert.That(height.renderer.enabled, Is.False);
+
+                float inch = TransitionBrush.UnitsPerInch;
+                var slopedBase = new Plane(new Vector3(-0.5f, 1f, 0f), Vector3.up * (12f * inch));
+                CheckPlacementHeight(0f, slopedBase, "Height 3 ft 0 in");
+                CheckPlacementHeight(24f, slopedBase, "Height 2 ft 0 in");
+                CheckPlacementHeight(24f, default, "Height 3 ft 6 in");
+
+                void CheckPlacementHeight(float xInches, Plane surfaceBase, string expected)
+                {
+                    var point = new Vector3(xInches, 48f, 0f) * inch;
+                    tool.DrawTransitionPreview(TrTransform.identity, point, Vector3.forward, 54f, turns,
+                        TransitionBrush.OptionsFor(TransitionBrush.SweepStyle.PoolTransition), viewer: camera.transform,
+                        floorHeight: 18f * inch, heightReference: 6f * inch, surfaceBase: surfaceBase);
+                    Assert.That(height.renderer.enabled, Is.True);
+                    Assert.That(height.text, Is.EqualTo(expected));
+                }
             }
             finally
             {

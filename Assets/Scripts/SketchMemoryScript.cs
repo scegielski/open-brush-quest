@@ -364,9 +364,10 @@ namespace TiltBrush
             }
         }
 
-        // True if strokes have been modified since last load or save (approximately)
+        // True if the sketch has been modified since last load or save (approximately)
         public bool IsMemoryDirty()
         {
+            if (App.Instance != null && App.Scene?.HasSkaterStartEdits == true) return true;
             if (m_UnrecordedChangesRevision != m_LastSavedUnrecordedChangesRevision) return true;
             if (m_OperationStack.Count != m_LastOperationStackCount)
             {
@@ -990,6 +991,8 @@ namespace TiltBrush
         {
             SketchClearing?.Invoke();
             QuestSketchAnchor.Clear();
+            if (App.Instance != null)
+                App.Scene?.RestoreSkaterStartPose(null);
             PointerManager.m_Instance?.MainPointer?.ClearToolScriptPreview();
             if (m_ScenePlayback != null)
             {

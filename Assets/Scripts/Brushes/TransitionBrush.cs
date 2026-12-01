@@ -100,6 +100,7 @@ namespace TiltBrush
         private const float kMinPositionDelta = 0.0001f;
 
         private readonly List<Knot> m_Stations = new();
+        private readonly List<int> m_StationSampleIndices = new();
         private bool m_ClosedSweep;
         private SweepStyle m_Style;
         internal int NewStrokeQuarterTurns { get; set; }
@@ -111,6 +112,12 @@ namespace TiltBrush
         internal int? NewStrokePoolCopingDepthHalfInches { get; set; }
         internal TransitionFinishSettings NewStrokeFinish { get; set; }
         internal float? PreviewStartDeckPressure { get; set; }
+        internal Plane[] PreviewSampleSurfaceBases { get; set; }
+        internal IReadOnlyList<PointerManager.ControlPoint> PreviewSourcePoints { get; set; }
+
+        internal static Quaternion SurfaceBaseRotation(Plane surface) =>
+            surface.normal == Vector3.zero ? Quaternion.identity :
+                Quaternion.FromToRotation(Vector3.up, surface.normal);
         internal Quaternion CurrentControllerOrientation { get; set; }
         internal int QuarterTurns => m_StrokeData == null ? NewStrokeQuarterTurns :
             QuarterTurnsFromFlags(m_StrokeData.m_Flags);
@@ -549,6 +556,9 @@ namespace TiltBrush
 
         internal static Vector3 Across(Vector3 heading, int turns)
         {
+            heading = Horizontal(heading).normalized;
+            if (heading == Vector3.zero)
+                heading = Vector3.forward;
             Vector3 right = Vector3.Cross(Vector3.up, heading);
             return turns switch
             {
@@ -576,7 +586,8 @@ namespace TiltBrush
                 float floor = App.Instance != null ? App.Scene.ConstructionBaseFor(m_StrokeData) : 0f;
                 var options = m_StrokeData == null ? NewStrokeSurfaceOptions ?? OptionsFor(m_Style) :
                     OptionsFor(m_Style, m_StrokeData.m_Flags);
-                BuildSolidTransition(floor, options, radius, finish);
+                var surface = m_StrokeData?.m_Construction.SurfaceBase ?? default;
+                BuildSolidTransition(floor, options, radius, finish, surface);
             }
             else
             {
@@ -584,15 +595,42 @@ namespace TiltBrush
             }
         }
 
-        private void CollectStations(int rowCount, int reserve, bool allowVertical)
+        private void CollectStations(int rowCount, int reserve, bool allowVertical, Quaternion? toFloor = null,
+            IReadOnlyList<PointerManager.ControlPoint> source = null)
         {
             m_Stations.Clear();
+            m_StationSampleIndices.Clear();
             int maxStations = (65000 - reserve) / rowCount;
-            int step = Mathf.Max(1, Mathf.CeilToInt((m_knots.Count - 1f) / (maxStations - 1)));
-            for (int i = 0; i < m_knots.Count; i += step)
-                AddStation(m_knots[i], allowVertical);
-            if ((m_knots.Count - 1) % step != 0)
-                AddStation(m_knots[m_knots.Count - 1], allowVertical);
+            int last = m_knots.Count - 1;
+            if (source == null)
+            {
+                int step = Mathf.Max(1, Mathf.CeilToInt(last / (maxStations - 1f)));
+                for (int i = 0; i < m_knots.Count; i += step)
+                    AddStation(m_knots[i], allowVertical, toFloor);
+                if (last % step != 0)
+                    AddStation(m_knots[last], allowVertical, toFloor);
+                return;
+            }
+
+            // Spare capacity for the exact authored points when a long spline needs mesh decimation.
+            // GeometryBrush may have a trailing duplicate from its next editable knot.
+            const int stride = SplineCurve.SamplesPerSegment;
+            int authoredCount = Mathf.Min(source.Count / stride + 1, SplineCurve.MaxKnots + 1);
+            int sampleStep = Mathf.Max(1, Mathf.CeilToInt(last / (maxStations - authoredCount - 1f)));
+            int sourceIndex = 0;
+            for (int i = 0; i <= last; ++i)
+            {
+                Knot knot = m_knots[i];
+                int next = sourceIndex;
+                while (next < source.Count && !source[next].m_Pos.Equals(knot.point.m_Pos))
+                    next++;
+                bool matched = next < source.Count;
+                if (matched)
+                    sourceIndex = next;
+
+                if (i % sampleStep == 0 || i == last || (matched && sourceIndex % stride == 0))
+                    AddStation(knot, allowVertical, toFloor, sourceIndex);
+            }
         }
 
         private void BuildStandaloneSweep(TransitionFinishSettings finish)
@@ -700,19 +738,29 @@ namespace TiltBrush
                 m_geometry.NumVerts = 0;
         }
 
-        private void AddStation(Knot knot, bool allowVertical)
+        private void AddStation(Knot knot, bool allowVertical, Quaternion? toFloor, int sampleIndex = -1)
         {
+            if (toFloor is Quaternion rotation)
+            {
+                knot.point.m_Pos = rotation * knot.point.m_Pos;
+                knot.point.m_Orient = HeadingInFloorFrame(knot.point.m_Orient, rotation,
+                    m_StrokeData != null && HasHeadingOffsets(m_StrokeData));
+            }
             Vector3 delta = m_Stations.Count == 0 ? Vector3.one :
                 knot.point.m_Pos - m_Stations[m_Stations.Count - 1].point.m_Pos;
             if ((allowVertical ? delta : Horizontal(delta)).sqrMagnitude < kMinPositionDelta * kMinPositionDelta)
             {
-                m_Stations[m_Stations.Count - 1] = knot;
+                m_Stations[^1] = knot;
+                if (sampleIndex >= 0)
+                    m_StationSampleIndices[^1] = sampleIndex;
                 return;
             }
             m_Stations.Add(knot);
+            if (sampleIndex >= 0)
+                m_StationSampleIndices.Add(sampleIndex);
         }
 
-        private Vector3 StationTangent(int station, bool closed, bool horizontal = true)
+        private Vector3 StationTangent(int station, bool closed, bool horizontal = true, Quaternion? toFloor = null)
         {
             int last = m_Stations.Count - 1;
             // Average the heading over several kept points so tiny tip motions cannot spin a whole cross section.
@@ -722,17 +770,26 @@ namespace TiltBrush
             Vector3 position = m_Stations[station].point.m_Pos;
             Vector3 arriving = position - m_Stations[previous].point.m_Pos;
             Vector3 leaving = m_Stations[next].point.m_Pos - position;
+            if (toFloor is Quaternion rotation)
+            {
+                arriving = rotation * arriving;
+                leaving = rotation * leaving;
+            }
             arriving = (horizontal ? Horizontal(arriving) : arriving).normalized;
             leaving = (horizontal ? Horizontal(leaving) : leaving).normalized;
             Vector3 average = (arriving + leaving).normalized;
             return average == Vector3.zero ? (leaving == Vector3.zero ? arriving : leaving) : average;
         }
 
-        private Vector3 GetStationHeading(int station, bool tracksController, bool hasOffsets, Vector3? fixedHeading)
+        private Vector3 GetStationHeading(int station, bool tracksController, bool hasOffsets, Vector3? fixedHeading,
+            Quaternion? toFloor = null)
         {
             Quaternion orientation = m_Stations[station].point.m_Orient;
+            if (toFloor is Quaternion rotation)
+                orientation = HeadingInFloorFrame(orientation, rotation, hasOffsets);
             return ResolveFrameHeading(orientation, tracksController, hasOffsets, fixedHeading,
-                tracksController || fixedHeading.HasValue ? default : StationTangent(station, m_ClosedSweep));
+                tracksController || fixedHeading.HasValue ? default :
+                    StationTangent(station, m_ClosedSweep, toFloor: toFloor));
         }
 
         private static Vector3 ResolveFrameHeading(Quaternion orientation, bool tracksController,
@@ -744,27 +801,48 @@ namespace TiltBrush
             return hasOffsets ? orientation * heading : heading;
         }
 
+        private static Quaternion HeadingInFloorFrame(Quaternion heading, Quaternion toFloor, bool isOffset) =>
+            isOffset ? toFloor * heading * Quaternion.Inverse(toFloor) : toFloor * heading;
+
         internal static Vector3 RideFaceDirection(StrokeData stroke, int index, bool closed)
         {
             var points = stroke.m_ControlPoints;
-            int last = points.Length - 1;
+            var surfaces = stroke.m_Construction.SampleSurfaceBases;
+            Plane surface = surfaces?.Length == points.Length ? surfaces[index] : stroke.m_Construction.SurfaceBase;
+            return RideFaceDirection(points, index, closed, surface, SplineCurve.AutoOrients(stroke),
+                HasControllerHeading(stroke), HasHeadingOffsets(stroke), GetSavedOrientation(stroke),
+                QuarterTurnsFromFlags(stroke.m_Flags));
+        }
+
+        internal static Vector3 RideFaceDirection(IReadOnlyList<PointerManager.ControlPoint> points, int index,
+            bool closed, Plane surface, bool autoOrient, bool tracksController, bool offsets,
+            Quaternion? fixedOrientation, int turns)
+        {
+            int last = points.Count - 1;
             int span = Mathf.Min(3, Mathf.Max(1, (last - 1) / 2));
             int previous = closed ? (index - span + last) % last : Mathf.Max(0, index - span);
             int next = closed ? (index + span) % last : Mathf.Min(last, index + span);
-            Vector3 arriving = Horizontal(points[index].m_Pos - points[previous].m_Pos).normalized;
-            Vector3 leaving = Horizontal(points[next].m_Pos - points[index].m_Pos).normalized;
+            var toCanvas = SurfaceBaseRotation(surface);
+            var toFloor = Quaternion.Inverse(toCanvas);
+            Vector3 arriving = Horizontal(toFloor * (points[index].m_Pos - points[previous].m_Pos)).normalized;
+            Vector3 leaving = Horizontal(toFloor * (points[next].m_Pos - points[index].m_Pos)).normalized;
             Vector3 tangent = (arriving + leaving).normalized;
             if (tangent == Vector3.zero)
                 tangent = leaving != Vector3.zero ? leaving : arriving;
 
-            bool autoOrient = SplineCurve.AutoOrients(stroke);
-            bool tracksController = !autoOrient && HasControllerHeading(stroke);
-            bool offsets = !autoOrient && HasHeadingOffsets(stroke);
-            Vector3? fixedHeading = !autoOrient && GetSavedOrientation(stroke) is Quaternion saved
-                ? HorizontalHeading(saved) : null;
-            var heading = ResolveFrameHeading(points[index].m_Orient, tracksController, offsets, fixedHeading, tangent);
-            int turns = QuarterTurnsFromFlags(stroke.m_Flags);
-            return Across(heading, autoOrient ? turns & 2 : turns).normalized;
+            offsets &= !autoOrient;
+            Vector3? fixedHeading = !autoOrient && fixedOrientation is Quaternion saved
+                ? HorizontalHeading(toFloor * saved) : null;
+            var orientation = HeadingInFloorFrame(points[index].m_Orient, toFloor, offsets);
+            var heading = ResolveFrameHeading(orientation, !autoOrient && tracksController, offsets, fixedHeading, tangent);
+            return toCanvas * Across(heading, autoOrient ? turns & 2 : turns).normalized;
+        }
+
+        internal static Vector3 RidingToe(Vector3 rim, Plane floor, Vector3 across, float radius, float tubeRadius)
+        {
+            float height = Mathf.Max(0f, floor.GetDistanceToPoint(rim));
+            var profile = new SurfaceProfile(height - Mathf.Min(tubeRadius, height * 0.5f), radius, poolCoping: false);
+            return rim - floor.normal * height + across * profile.Sample(ProfilePoints - 1, out _).x;
         }
 
         private static Vector3 Horizontal(Vector3 vector) => new Vector3(vector.x, 0, vector.z);

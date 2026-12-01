@@ -776,6 +776,38 @@ namespace TiltBrush
             }
         }
 
+        internal bool ProjectOntoTop(Vector3 worldPosition, Vector3 worldUp, out SculptSurfaceHit hit)
+        {
+            // Cast through the slab's bounds so a previously anchored point can stay attached
+            // even when dragging it onto a higher part of the same slab.
+            Vector3 axis = transform.localToWorldMatrix.transpose.MultiplyVector(worldUp);
+            var absoluteAxis = new Vector3(Mathf.Abs(axis.x), Mathf.Abs(axis.y), Mathf.Abs(axis.z));
+            float halfHeight = Vector3.Dot(absoluteAxis, m_Bounds.extents);
+            float center = Vector3.Dot(transform.TransformPoint(m_Bounds.center) - worldPosition, worldUp);
+            const float margin = 0.002f;
+            var ray = new Ray(worldPosition + worldUp * (center + halfHeight + margin), -worldUp);
+            return Raycast(ray, 2f * (halfHeight + margin), out hit);
+        }
+
+        internal Vector3 SurfaceNormal(SculptSurfaceHit hit, bool smooth = false)
+        {
+            Vector3 normal;
+            if (smooth)
+            {
+                var w = hit.Weights;
+                normal = m_Normals[hit.Vertices.x] * w.x + m_Normals[hit.Vertices.y] * w.y +
+                    m_Normals[hit.Vertices.z] * w.z;
+            }
+            else
+            {
+                Vector3 a = m_PosedVertices[hit.Vertices.x];
+                Vector3 b = m_PosedVertices[hit.Vertices.y];
+                Vector3 c = m_PosedVertices[hit.Vertices.z];
+                normal = Vector3.Cross(b - a, c - a);
+            }
+            return transform.worldToLocalMatrix.transpose.MultiplyVector(normal).normalized;
+        }
+
         private static bool IntersectTriangle(Ray ray, Vector3 a, Vector3 b, Vector3 c,
             ref float bestDistance, out Vector3 weights)
         {
@@ -831,6 +863,70 @@ namespace TiltBrush
             return false;
         }
 
+        internal bool TryClosestPointOnTop(Vector3 worldCenter, float worldRadius, out Vector3 worldPoint)
+        {
+            worldPoint = default;
+            if (VertexCount == 0)
+                return false;
+
+            Vector3 center = transform.InverseTransformPoint(worldCenter);
+            float closestSquared = transform.InverseTransformVector(Vector3.up * worldRadius).sqrMagnitude;
+            if (m_Bounds.SqrDistance(center) > closestSquared)
+                return false;
+
+            Vector3 closest = default;
+            bool found = false;
+            for (int row = 0; row < m_Segments; row++)
+            {
+                if (m_RowBounds[row].SqrDistance(center) > closestSquared)
+                    continue;
+                for (int column = 0; column < Columns - 1; column++)
+                {
+                    int a = row * Columns + column;
+                    int b = a + Columns;
+                    CheckTriangle(m_PosedVertices[a], m_PosedVertices[b], m_PosedVertices[a + 1]);
+                    CheckTriangle(m_PosedVertices[a + 1], m_PosedVertices[b], m_PosedVertices[b + 1]);
+                }
+            }
+            if (found)
+                worldPoint = transform.TransformPoint(closest);
+            return found;
+
+            void CheckTriangle(Vector3 a, Vector3 b, Vector3 c)
+            {
+                Vector3 ab = b - a;
+                Vector3 bc = c - b;
+                Vector3 ca = a - c;
+                Vector3 normal = Vector3.Cross(ab, bc);
+                float normalSquared = normal.sqrMagnitude;
+                float signedDistance = Vector3.Dot(center - a, normal);
+                if (signedDistance * signedDistance > closestSquared * normalSquared)
+                    return;
+                if (normalSquared > 0f &&
+                    Vector3.Dot(Vector3.Cross(ab, center - a), normal) >= 0f &&
+                    Vector3.Dot(Vector3.Cross(bc, center - b), normal) >= 0f &&
+                    Vector3.Dot(Vector3.Cross(ca, center - c), normal) >= 0f)
+                {
+                    CheckOffset(normal * (signedDistance / normalSquared));
+                    return;
+                }
+
+                CheckOffset(ClosestSegmentOffset(center - a, ab));
+                CheckOffset(ClosestSegmentOffset(center - b, bc));
+                CheckOffset(ClosestSegmentOffset(center - c, ca));
+            }
+
+            void CheckOffset(Vector3 offset)
+            {
+                float squared = offset.sqrMagnitude;
+                if (squared > closestSquared || (found && squared == closestSquared))
+                    return;
+                closestSquared = squared;
+                closest = center - offset;
+                found = true;
+            }
+        }
+
         private static bool SphereTouchesTriangle(Vector3 center, float radiusSquared,
             Vector3 a, Vector3 b, Vector3 c)
         {
@@ -853,11 +949,14 @@ namespace TiltBrush
                    SegmentDistanceSquared(center - c, ca) <= radiusSquared;
         }
 
-        private static float SegmentDistanceSquared(Vector3 offset, Vector3 edge)
+        private static float SegmentDistanceSquared(Vector3 offset, Vector3 edge) =>
+            ClosestSegmentOffset(offset, edge).sqrMagnitude;
+
+        private static Vector3 ClosestSegmentOffset(Vector3 offset, Vector3 edge)
         {
             float lengthSquared = edge.sqrMagnitude;
             float along = lengthSquared > 0f ? Mathf.Clamp01(Vector3.Dot(offset, edge) / lengthSquared) : 0f;
-            return (offset - along * edge).sqrMagnitude;
+            return offset - along * edge;
         }
     }
 }

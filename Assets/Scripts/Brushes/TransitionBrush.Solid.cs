@@ -17,6 +17,7 @@ namespace TiltBrush
         private Vector2[] m_BodySamples = Array.Empty<Vector2>();
         private float[] m_BodyDistances = Array.Empty<float>();
         private SolidStation[] m_SolidStations = Array.Empty<SolidStation>();
+        private Quaternion m_SolidToCanvas;
         private readonly List<int> m_CapOutline = new();
 
         internal bool? PreviewClosedSweep { get; set; }
@@ -24,15 +25,17 @@ namespace TiltBrush
         private bool? AuthoredSweepClosed => PreviewClosedSweep ??
             (m_StrokeData != null && SplineCurve.IsEditable(m_StrokeData) ? SplineCurve.IsClosed(m_StrokeData) : null);
 
-        protected override bool ForceAllKnots => IsTransition(m_Style) && AuthoredSweepClosed == true;
+        protected override bool ForceAllKnots => IsTransition(m_Style) && (AuthoredSweepClosed == true ||
+            PreviewSampleSurfaceBases != null || m_StrokeData?.HasSampleSurfaceBases == true);
 
         private struct SolidStation
         {
             public Vector3 Position;
             public Vector3 Across;
+            public Vector3 Up;
+            public Vector3 BasePosition;
             public Vector3 TubeRight;
             public Vector3 TubeUp;
-            public float Floor;
             public float Distance;
         }
 
@@ -143,8 +146,19 @@ namespace TiltBrush
         }
 
         private void BuildSolidTransition(float floorHeight, SurfaceOptions options, float radius,
-            TransitionFinishSettings finish)
+            TransitionFinishSettings finish, Plane surface)
         {
+            Plane[] sampleSurfaces = PreviewSourcePoints != null
+                ? PreviewSampleSurfaceBases : m_StrokeData?.m_Construction.SampleSurfaceBases;
+            IReadOnlyList<PointerManager.ControlPoint> source = PreviewSourcePoints ?? m_StrokeData?.m_ControlPoints;
+            bool hasSampleSurfaces = sampleSurfaces != null && sampleSurfaces.Length == source?.Count;
+
+            // Legacy sweeps use one shared frame. Sampled sweeps frame each profile independently.
+            m_SolidToCanvas = hasSampleSurfaces ? Quaternion.identity : SurfaceBaseRotation(surface);
+            var toFloor = Quaternion.Inverse(m_SolidToCanvas);
+            if (!hasSampleSurfaces && surface.normal != Vector3.zero)
+                floorHeight = -surface.distance;
+
             bool pool = options.Coping == CopingKind.Pool;
             bool steel = options.Coping == CopingKind.Steel;
             int points = BodyPointCount(pool);
@@ -153,7 +167,9 @@ namespace TiltBrush
             int tubeStart = 2 * points;
             int stride = tubeStart + (steel ? TubePoints : 0);
             int capCapacity = 2 * (points + (steel ? TubePoints : 0));
-            CollectStations(stride, capCapacity, allowVertical: AuthoredSweepClosed == true);
+            CollectStations(stride, capCapacity, allowVertical: hasSampleSurfaces || AuthoredSweepClosed == true,
+                toFloor: toFloor.Equals(Quaternion.identity) ? null : toFloor,
+                source: hasSampleSurfaces ? source : null);
             int count = m_Stations.Count;
             if (count < 2)
                 return;
@@ -162,8 +178,9 @@ namespace TiltBrush
             int turns = AutoOrient ? QuarterTurns & 2 : QuarterTurns;
             bool tracksController = !AutoOrient && TracksController;
             bool hasOffsets = !AutoOrient && m_StrokeData != null && HasHeadingOffsets(m_StrokeData);
-            Vector3? fixedHeading = !AutoOrient && StrokeOrientation is Quaternion orientation
-                ? HorizontalHeading(orientation) : null;
+            Quaternion? fixedOrientation = AutoOrient ? null : StrokeOrientation;
+            Vector3? fixedHeading = fixedOrientation is Quaternion orientation
+                ? HorizontalHeading(toFloor * orientation) : null;
             StrokeFlags flags = m_StrokeData?.m_Flags ?? StrokeFlags.None;
             float defaultDepth = NewStrokeDeckDepthInches ?? ((flags & StrokeFlags.TransitionSurfaceOverride) != 0
                 ? DefaultDeckDepthInches : LegacyDeckDepth(m_Style));
@@ -207,18 +224,11 @@ namespace TiltBrush
                         : m_Stations[station].point.m_Pressure;
                     deckDepth = DecodeDeckDepth(pressure);
                 }
-                var frame = new SolidStation
-                {
-                    Position = position,
-                    Across = Across(GetStationHeading(station, tracksController, hasOffsets, fixedHeading), turns),
-                    Floor = Mathf.Min(position.y, floorHeight),
-                    Distance = distance
-                };
-                if (steel)
-                    MakeTubeFrame(StationTangent(station, m_ClosedSweep, horizontal: false),
-                        out frame.TubeRight, out frame.TubeUp);
+                var frame = new SolidStation { Position = position, Distance = distance };
+                float height = FrameSolidStation(ref frame, station, turns, steel, tracksController, hasOffsets,
+                    fixedOrientation, fixedHeading, floorHeight, hasSampleSurfaces ? sampleSurfaces : null);
                 m_SolidStations[station] = frame;
-                var profile = MakeBodyProfile(options, position.y - frame.Floor, radius,
+                var profile = MakeBodyProfile(options, height, radius,
                     deckDepth * UnitsPerInch * POINTER_TO_LOCAL, tubeRadius, POINTER_TO_LOCAL, poolDimensions);
                 hasDeck |= profile.DeckDepth > 0f;
                 int sample = station * points;
@@ -265,10 +275,11 @@ namespace TiltBrush
                         Vector3 along = BodyPosition(next, row, points) - BodyPosition(previous, row, points);
                         Vector2 direction = riding
                             ? SmoothProfileDirection(sample, row, kFrontStart, rearStart - 1, cross) : cross;
-                        Vector3 profileDirection = m_SolidStations[station].Across * direction.x + Vector3.up * direction.y;
+                        var frame = m_SolidStations[station];
+                        Vector3 profileDirection = frame.Across * direction.x + frame.Up * direction.y;
                         float v = riding || deck || rear ? m_BodyDistances[sample + row] : side == 0 ? 0f : cross.magnitude;
                         SetSolidVertex(vertex + side, BodyPosition(station, row, points), along, profileDirection,
-                            color, new Vector2(u, v / kConcreteRepeat), region, reverse);
+                            color, new Vector2(u, v / kConcreteRepeat), region, reverse, frame.Up);
                     }
                     if (station > 0)
                         AddSolidQuad(vertex - stride, vertex, reverse);
@@ -284,7 +295,7 @@ namespace TiltBrush
                         Vector3 tangent = TubePosition(station, row + 1, tubeRadius) - TubePosition(station, prevRow, tubeRadius);
                         SetSolidVertex(first + tubeStart + row, current, along, tangent, color,
                             new Vector2(u, row * (2f * Mathf.PI / kTubeSides) * tubeRadius / kConcreteRepeat),
-                            Vector3.forward, reverse: false);
+                            Vector3.forward, reverse: false, up: m_SolidStations[station].Up);
                         if (station > 0 && row > 0)
                         {
                             int edge = first + tubeStart + row - 1;
@@ -308,11 +319,49 @@ namespace TiltBrush
             m_geometry.NumVerts = m_geometry.m_Tris.Count > 0 ? capVertex : 0;
         }
 
+        private float FrameSolidStation(ref SolidStation frame, int station, int turns, bool steel,
+            bool tracksController, bool hasOffsets, Quaternion? fixedOrientation, Vector3? fixedHeading, float floorHeight,
+            Plane[] sampleSurfaces)
+        {
+            Plane plane = sampleSurfaces != null ? sampleSurfaces[m_StationSampleIndices[station]] : default;
+            Quaternion fromFloor = SurfaceBaseRotation(plane);
+            var toFloor = Quaternion.Inverse(fromFloor);
+            Quaternion? stationToFloor = toFloor.Equals(Quaternion.identity) ? null : toFloor;
+            Vector3 local = frame.Position;
+            if (stationToFloor.HasValue)
+            {
+                local = toFloor * local;
+                fixedHeading = fixedOrientation is Quaternion orientation ? HorizontalHeading(toFloor * orientation) : null;
+            }
+            float floor = Mathf.Min(local.y, plane.normal == Vector3.zero ? floorHeight : -plane.distance);
+            Vector3 heading = GetStationHeading(station, tracksController, hasOffsets, fixedHeading, stationToFloor);
+            frame.Up = Vector3.up;
+            frame.Across = Across(heading, turns);
+            frame.BasePosition = new Vector3(local.x, floor, local.z);
+            if (steel)
+            {
+                Vector3 path = StationTangent(station, m_ClosedSweep, horizontal: false, toFloor: stationToFloor);
+                MakeTubeFrame(path, out frame.TubeRight, out frame.TubeUp);
+            }
+            if (stationToFloor.HasValue)
+            {
+                frame.Up = fromFloor * frame.Up;
+                frame.Across = fromFloor * frame.Across;
+                frame.BasePosition = fromFloor * frame.BasePosition;
+                if (steel)
+                {
+                    frame.TubeRight = fromFloor * frame.TubeRight;
+                    frame.TubeUp = fromFloor * frame.TubeUp;
+                }
+            }
+            return local.y - floor;
+        }
+
         private bool SolidWinding(int count)
         {
             for (int i = 0; i < count - 1; i++)
             {
-                float alignment = Vector3.Dot(Vector3.Cross(m_SolidStations[i].Across, Vector3.up),
+                float alignment = Vector3.Dot(Vector3.Cross(m_SolidStations[i].Across, m_SolidStations[i].Up),
                     m_SolidStations[i + 1].Position - m_SolidStations[i].Position);
                 if (Mathf.Abs(alignment) > 1e-5f)
                     return alignment < 0f;
@@ -337,7 +386,7 @@ namespace TiltBrush
         {
             var frame = m_SolidStations[station];
             Vector2 point = m_BodySamples[station * points + row];
-            return new Vector3(frame.Position.x, frame.Floor + point.y, frame.Position.z) + frame.Across * point.x;
+            return frame.BasePosition + frame.Up * point.y + frame.Across * point.x;
         }
 
         private Vector3 TubePosition(int station, int row, float radius)
@@ -348,17 +397,23 @@ namespace TiltBrush
         }
 
         private void SetSolidVertex(int index, Vector3 position, Vector3 along, Vector3 across, Color32 color,
-            Vector2 uv, Vector4 material, bool reverse)
+            Vector2 uv, Vector4 material, bool reverse, Vector3 up)
         {
             Vector3 normal = Vector3.Cross(along, across).normalized;
             if (reverse)
                 normal = -normal;
             if (normal == Vector3.zero)
-                normal = Vector3.up;
+                normal = up;
             Vector3 tangent = Vector3.ProjectOnPlane(along, normal).normalized;
             if (tangent == Vector3.zero)
                 tangent = Vector3.Cross(normal, Mathf.Abs(normal.z) < 0.9f ? Vector3.forward : Vector3.right).normalized;
             float sign = Vector3.Dot(Vector3.Cross(normal, tangent), across) < 0f ? -1f : 1f;
+            if (!m_SolidToCanvas.Equals(Quaternion.identity))
+            {
+                position = m_SolidToCanvas * position;
+                normal = m_SolidToCanvas * normal;
+                tangent = m_SolidToCanvas * tangent;
+            }
             SetVert(0, index, position, normal, color, 1f);
             SetUv0(0, index, uv);
             SetUv1(0, index, material);
@@ -387,14 +442,14 @@ namespace TiltBrush
             if (m_CapOutline.Count < 3)
                 return;
 
-            Vector3 across = m_SolidStations[station].Across;
+            var frame = m_SolidStations[station];
             int capStart = vertex;
             for (int row = 0; row < points; row++)
             {
                 Vector2 uv = m_BodySamples[sample + row];
                 uv.x -= m_BodySamples[sample].x;
-                SetSolidVertex(vertex++, BodyPosition(station, row, points), across, Vector3.up, m_Stations[station].color,
-                    uv / kConcreteRepeat, Vector3.up, !reverse);
+                SetSolidVertex(vertex++, BodyPosition(station, row, points), frame.Across, frame.Up, m_Stations[station].color,
+                    uv / kConcreteRepeat, Vector3.up, !reverse, frame.Up);
             }
 
             // Ear-clipping retains the concave ledge under the overhanging deck.
@@ -448,10 +503,10 @@ namespace TiltBrush
             Vector3 center = frame.Position - frame.TubeUp * radius;
             int first = vertex;
             SetSolidVertex(vertex++, center, frame.TubeRight, frame.TubeUp, color,
-                Vector2.zero, Vector3.forward, !reverse);
+                Vector2.zero, Vector3.forward, !reverse, frame.Up);
             for (int i = 0; i < kTubeSides; i++)
                 SetSolidVertex(vertex++, TubePosition(station, i, radius), frame.TubeRight, frame.TubeUp,
-                    color, SteelProfilePoint(i, radius) / kConcreteRepeat, Vector3.forward, !reverse);
+                    color, SteelProfilePoint(i, radius) / kConcreteRepeat, Vector3.forward, !reverse, frame.Up);
             for (int i = 0; i < kTubeSides; i++)
                 AddTriangle(first, first + 1 + i, first + 1 + (i + 1) % kTubeSides, reverse);
         }

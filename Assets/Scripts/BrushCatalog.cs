@@ -200,7 +200,14 @@ namespace TiltBrush
                 return 2;
             if (ObstacleBrush.ShapeFor(brush) == ObstacleBrush.Shape.Rail)
                 return 3;
-            return ModularCopingBrush.IsModular(brush) ? 4 : -1;
+            if (ModularCopingBrush.IsModular(brush))
+                return 4;
+            return IsSkaterStartBrush(brush) ? 5 : -1;
+        }
+
+        internal static bool IsSkaterStartBrush(BrushDescriptor brush)
+        {
+            return brush?.m_DurableName == "Skater Start";
         }
 
         public Brush[] GetTagFilteredBrushList(List<string> includeTags = null, List<string> excludeTags = null)

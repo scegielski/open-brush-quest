@@ -124,7 +124,7 @@ namespace TiltBrush
                 InputManager.m_Instance.TriggerHaptics(InputManager.ControllerName.Brush, 0.055f);
             }
 
-            if (UpdateSplineDrawingMode())
+            if (UpdateSkaterStartPlacement() || UpdateSplineDrawingMode())
                 return;
 
             PositionPointer();

@@ -14,6 +14,9 @@ namespace TiltBrush
         [SerializeField] private TextActionButton m_Character;
         [SerializeField] private TextActionButton m_PreviousCharacter;
         [SerializeField] private TextActionButton m_NextCharacter;
+        [SerializeField] private TextActionButton m_LowerCharacterHeight;
+        [SerializeField] private TextMeshPro m_CharacterHeight;
+        [SerializeField] private TextActionButton m_RaiseCharacterHeight;
         [SerializeField] private TextActionButton m_Previous;
         [SerializeField] private TextActionButton m_Next;
         [SerializeField] private TextActionButton m_Move;
@@ -34,7 +37,7 @@ namespace TiltBrush
         private const float kWideWidth = 4.10f;
         private const float kMaximumWidth = 6.40f;
         private const float kMaximumHeight = 5.60f;
-        private const float kControlsOffset = 1.88f;
+        private const float kControlsOffset = 2.20f;
         private const float kMinimumRowGap = 0.32f;
         private const float kBottomMargin = 0.31f;
         private const int kControlGroups = 6;
@@ -43,6 +46,7 @@ namespace TiltBrush
         private (bool Enabled, int Opacity) m_LastOnion;
         private int m_LastCentisecond = -1;
         private int m_LastCharacterIndex = -1;
+        private int m_LastCharacterHeight = -1;
         private bool m_LastCanAdd;
         private AnimationTimeline m_Timeline;
 
@@ -112,10 +116,13 @@ namespace TiltBrush
             Place(m_Title, 0f, top - 0.40f);
             LayoutStrip(m_PreviousAnimation, m_Animation, m_NextAnimation, 0f, top - 0.78f);
             LayoutStrip(m_PreviousCharacter, m_Character, m_NextCharacter, 0f, top - 1.10f);
-            Place(m_Keyframe.transform, 0f, top - 1.39f);
+            Place(m_LowerCharacterHeight.transform, -0.76f, top - 1.42f);
+            Place(m_CharacterHeight.transform, 0f, top - 1.42f);
+            Place(m_RaiseCharacterHeight.transform, 0.76f, top - 1.42f);
+            Place(m_Keyframe.transform, 0f, top - 1.71f);
             if (m_Timeline != null)
             {
-                Place(m_Timeline.transform, 0f, top - 1.62f);
+                Place(m_Timeline.transform, 0f, top - 1.94f);
                 m_Timeline.SetTrackWidth(size.x - 0.44f);
             }
 
@@ -182,8 +189,9 @@ namespace TiltBrush
             bool canAdd = active && status.CanEdit && !status.Playing &&
                 clip.CanAddKey(hasKey ? clip.InsertionTime(status.Frame) : seconds);
             int characterIndex = SkaterTool.CharacterIndex;
+            int characterHeight = SkaterTool.CharacterHeightPercent;
             if (status == m_LastStatus && onion == m_LastOnion && canAdd == m_LastCanAdd &&
-                characterIndex == m_LastCharacterIndex)
+                characterIndex == m_LastCharacterIndex && characterHeight == m_LastCharacterHeight)
                 return;
 
             bool editKeys = status.CanEdit && !status.Playing && hasKey;
@@ -194,6 +202,10 @@ namespace TiltBrush
             UpdateButton(m_Character, canSwitchCharacter, true);
             UpdateButton(m_PreviousCharacter, canSwitchCharacter);
             UpdateButton(m_NextCharacter, canSwitchCharacter);
+            UpdateButton(m_LowerCharacterHeight, active && status.CanEdit &&
+                characterHeight > SkaterTool.MinCharacterHeightPercent);
+            UpdateButton(m_RaiseCharacterHeight, active && status.CanEdit &&
+                characterHeight < SkaterTool.MaxCharacterHeightPercent);
             UpdateButton(m_Previous, active && status.CanEdit && seconds > clip.KeySeconds(0));
             UpdateButton(m_Next, active && status.CanEdit && seconds < clip.KeySeconds(clip.KeyCount - 1));
             UpdateButton(m_Move, editKeys, !status.Rotate);
@@ -209,6 +221,7 @@ namespace TiltBrush
             UpdateButton(m_NudgeLater, editKeys && clip.CanNudge(status.Frame, 1));
             SetLabel(m_Animation, SkaterPoseClip.Name(status.Animation));
             SetLabel(m_Character, SkaterTool.CharacterName);
+            m_CharacterHeight.text = $"Height {characterHeight * 0.01f:0.00}x";
             SetLabel(m_Preview, status.Playing ? "Stop" : "Preview");
             SetLabel(m_Onion, onion.Opacity > 0 ? $"Onion {onion.Opacity}%" : "Onion");
 
@@ -216,6 +229,7 @@ namespace TiltBrush
             m_LastOnion = onion;
             m_LastCanAdd = canAdd;
             m_LastCharacterIndex = characterIndex;
+            m_LastCharacterHeight = characterHeight;
         }
 
         private static void SetLabel(TextActionButton button, string label) =>
@@ -231,6 +245,8 @@ namespace TiltBrush
         public void NextAnimation() => Editor?.StepAnimation(1);
         public void PreviousCharacter() => Editor?.StepCharacter(-1);
         public void NextCharacter() => Editor?.StepCharacter(1);
+        public void LowerCharacterHeight() => Editor?.StepCharacterHeight(-1);
+        public void RaiseCharacterHeight() => Editor?.StepCharacterHeight(1);
         public void PreviousKey() => Editor?.StepAnimationKey(-1);
         public void NextKey() => Editor?.StepAnimationKey(1);
         public void Move() => Editor?.SetAnimationRotate(false);

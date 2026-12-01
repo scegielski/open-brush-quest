@@ -67,6 +67,21 @@ namespace TiltBrush
         }
 
         [Test]
+        public void InsertedHeadingBlendsAdjacentKnotsIncludingTheClosingEdge()
+        {
+            var knots = new[]
+            {
+                TrTransform.TR(Vector3.zero, Quaternion.Euler(0f, 350f, 0f)),
+                TrTransform.TR(Vector3.right, Quaternion.Euler(0f, 20f, 0f)),
+                TrTransform.TR(Vector3.forward, Quaternion.Euler(0f, 30f, 0f)),
+            };
+            Quaternion open = SplineCurve.SampleInsertionSettings(knots, 1, false, 0.5f).Heading;
+            Quaternion closing = SplineCurve.SampleInsertionSettings(knots, 3, true, 0.5f).Heading;
+            Assert.That(Quaternion.Angle(open, Quaternion.Euler(0f, 5f, 0f)), Is.LessThan(0.1f));
+            Assert.That(Quaternion.Angle(closing, Quaternion.Euler(0f, 10f, 0f)), Is.LessThan(0.1f));
+        }
+
+        [Test]
         public void GrabbedKnotKeepsItsOrientationUntilTheControllerTurns()
         {
             Quaternion knot = Quaternion.Euler(15f, 35f, 25f);
@@ -429,6 +444,25 @@ namespace TiltBrush
                         Heights = new[] { 0f, 0.125f, -0.5f, 0.375f, 0f, -1.25f },
                     },
                 };
+                var surfaceBase = new Plane(Quaternion.Euler(21f, 0f, 0f) * Vector3.up, new Vector3(2f, 4f, 8f));
+                var upperBase = new Plane(Vector3.up, Vector3.up * 12f);
+                if (!legacy)
+                {
+                    stroke.m_Construction.HasBase = true;
+                    stroke.m_Construction.SurfaceBase = surfaceBase;
+                    var sampleBases = new Plane[stroke.m_ControlPoints.Length];
+                    sampleBases[0] = surfaceBase;
+                    sampleBases[^1] = upperBase;
+                    stroke.m_Construction.SampleSurfaceBases = sampleBases;
+                    var knotBases = new[] { upperBase, default(Plane), surfaceBase };
+                    stroke.m_Construction.KnotSurfaceBases = knotBases;
+
+                    var copy = new StrokeData(stroke);
+                    Assert.That(copy.m_Construction.SampleSurfaceBases, Is.Not.SameAs(sampleBases));
+                    Assert.That(copy.m_Construction.SampleSurfaceBases, Is.EqualTo(sampleBases));
+                    Assert.That(copy.m_Construction.KnotSurfaceBases, Is.Not.SameAs(knotBases));
+                    Assert.That(copy.m_Construction.KnotSurfaceBases, Is.EqualTo(knotBases));
+                }
                 var slabCopy = new StrokeData(ordinaryStroke);
                 Assert.That(slabCopy.m_SlabSculpt.Heights, Is.Not.SameAs(ordinaryStroke.m_SlabSculpt.Heights));
                 Assert.That(slabCopy.m_SlabSculpt.Heights, Is.EqualTo(ordinaryStroke.m_SlabSculpt.Heights));
@@ -463,6 +497,25 @@ namespace TiltBrush
                 Assert.That(loaded[0].m_SlabSculpt, Is.Null);
                 Assert.That(loaded[1].m_SlabDimensions, Is.EqualTo(ordinaryStroke.m_SlabDimensions));
                 Assert.That(loaded[1].m_Construction, Is.EqualTo(ordinaryStroke.m_Construction));
+                Assert.That(loaded[0].m_Construction.HasSurfaceBase, Is.EqualTo(!legacy));
+                Assert.That(loaded[0].HasSampleSurfaceBases, Is.EqualTo(!legacy));
+                Assert.That(loaded[0].HasKnotSurfaceBases, Is.EqualTo(!legacy));
+                if (!legacy)
+                {
+                    Assert.That(Vector3.Distance(loaded[0].m_Construction.SurfaceBase.normal, surfaceBase.normal),
+                        Is.LessThan(1e-6f));
+                    Assert.That(loaded[0].m_Construction.SurfaceBase.distance, Is.EqualTo(surfaceBase.distance).Within(1e-6f));
+                    var sampleBases = loaded[0].m_Construction.SampleSurfaceBases;
+                    Assert.That(Vector3.Distance(sampleBases[0].normal, surfaceBase.normal), Is.LessThan(1e-6f));
+                    Assert.That(sampleBases[0].distance, Is.EqualTo(surfaceBase.distance).Within(1e-6f));
+                    Assert.That(sampleBases[1], Is.EqualTo(default(Plane)));
+                    Assert.That(sampleBases[^1], Is.EqualTo(upperBase));
+                    var knotBases = loaded[0].m_Construction.KnotSurfaceBases;
+                    Assert.That(knotBases[0], Is.EqualTo(upperBase));
+                    Assert.That(knotBases[1], Is.EqualTo(default(Plane)));
+                    Assert.That(Vector3.Distance(knotBases[^1].normal, surfaceBase.normal), Is.LessThan(1e-6f));
+                    Assert.That(knotBases[^1].distance, Is.EqualTo(surfaceBase.distance).Within(1e-6f));
+                }
                 Assert.That(loaded[1].m_SlabSculpt.Rows, Is.EqualTo(2));
                 Assert.That(loaded[1].m_SlabSculpt.Columns, Is.EqualTo(3));
                 Assert.That(loaded[1].m_SlabSculpt.Heights, Is.EqualTo(ordinaryStroke.m_SlabSculpt.Heights));
@@ -578,6 +631,45 @@ namespace TiltBrush
             var joined = RampSplineTopology.JoinPaths(first.m_ControlPoints, second.m_ControlPoints, out bool reversed);
             Assert.That(reversed, Is.False);
             Assert.That(joined, Is.EqualTo(points));
+        }
+
+        [Test]
+        public void RampCutAndReversedJoinKeepEachSurfaceBase()
+        {
+            var points = new PointerManager.ControlPoint[5];
+            for (int i = 0; i < points.Length; ++i)
+            {
+                points[i].m_Pos = new Vector3(i, 6f, 0f);
+                points[i].m_Orient = Quaternion.identity;
+            }
+            var bases = new[] { default(Plane), Floor(2f), Floor(4f), Floor(1f), Floor(3f) };
+            var source = new Stroke
+            {
+                m_ControlPoints = points,
+                m_ControlPointsToDrop = new bool[points.Length],
+                m_Construction = new ConstructionStrokeSettings { SampleSurfaceBases = bases }
+            };
+
+            int cut = RampSplineTopology.FindCutSample(points, points[2].m_Pos, closed: false);
+            Assert.That(cut, Is.EqualTo(2));
+            var first = RampSplineTopology.BuildPiece(source, points[..(cut + 1)], false, bases[..(cut + 1)]);
+            var second = RampSplineTopology.BuildPiece(source, points[cut..], false, bases[cut..]);
+            var firstBases = first.m_Construction.SampleSurfaceBases;
+            var secondBases = second.m_Construction.SampleSurfaceBases;
+            Assert.That(firstBases[0].normal, Is.EqualTo(Vector3.zero));
+            Assert.That(firstBases[3 * SplineCurve.SamplesPerSegment / 4].distance, Is.EqualTo(-3f).Within(1e-5f));
+            Assert.That(firstBases[^1].distance, Is.EqualTo(secondBases[0].distance));
+
+            Array.Reverse(second.m_ControlPoints);
+            Array.Reverse(secondBases);
+            var joined = RampSplineTopology.JoinPaths(first, second, out bool reversed, out Plane[] joinedBases);
+            Assert.That(reversed, Is.True);
+            Assert.That(joinedBases.Length, Is.EqualTo(joined.Length));
+            Assert.That(joinedBases[0].normal, Is.EqualTo(Vector3.zero));
+            Assert.That(joinedBases[SplineCurve.SamplesPerSegment].distance, Is.EqualTo(-4f));
+            Assert.That(joinedBases[^1].distance, Is.EqualTo(-3f));
+
+            static Plane Floor(float height) => new Plane(Vector3.up, -height);
         }
 
         [Test]
@@ -700,9 +792,9 @@ namespace TiltBrush
                 var knots = (List<TrTransform>)toolType.GetField("m_SplineKnots", fields).GetValue(tool);
                 for (int i = 0; i < knotCount; i++)
                     knots.Add(TrTransform.identity);
-                var undo = (Stack<(TrTransform[], bool, bool)>)toolType.GetField("m_SplineDraftUndo", fields)
+                var undo = (Stack<(TrTransform[], bool, bool, Plane[])>)toolType.GetField("m_SplineDraftUndo", fields)
                     .GetValue(tool);
-                undo.Push((Array.Empty<TrTransform>(), false, false));
+                undo.Push((Array.Empty<TrTransform>(), false, false, default));
                 toolType.GetField("m_SplineAction", fields).SetValue(tool, FreePaintTool.SplineAction.Draw);
 
                 // Coincident knots have no baked samples. They must leave Draw active when finishing fails.

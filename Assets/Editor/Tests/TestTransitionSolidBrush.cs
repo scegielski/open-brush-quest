@@ -169,6 +169,71 @@ namespace TiltBrush
                 Is.EqualTo(5f * inch).Within(kPositionTolerance));
         }
 
+        [TestCase(0f)]
+        [TestCase(27f)]
+        public void RaisedSurfaceIsTheFloorOfTheWholeTransition(float slope)
+        {
+            Vector3 basePoint = Vector3.up * 10f;
+            var rotation = Quaternion.AngleAxis(slope, Vector3.forward);
+            var surface = new Plane(rotation * Vector3.up, basePoint);
+            var samples = new[] { TrTransform.T(Vector3.up * 8f), TrTransform.T(new Vector3(0f, 8f, 12f)) };
+            Mesh flat = DrawSavedTransition("SteelTransition", samples, 6f, 0, 12f);
+            var tiltedSamples = samples.Select(sample => TrTransform.T(basePoint + rotation * sample.translation)).ToArray();
+            Mesh tilted = DrawSavedTransition("SteelTransition", tiltedSamples, 6f, 0, 12f, surface: surface);
+            var flatPositions = flat.vertices;
+            var tiltedPositions = tilted.vertices;
+            Assert.That(tiltedPositions.Length, Is.EqualTo(flatPositions.Length));
+            for (int i = 0; i < flatPositions.Length; i++)
+                Assert.That(Vector3.Distance(tiltedPositions[i], basePoint + rotation * flatPositions[i]),
+                    Is.LessThan(kPositionTolerance));
+            Assert.That(tiltedPositions.Count(p => Mathf.Abs(surface.GetDistanceToPoint(p)) < kPositionTolerance),
+                Is.GreaterThan(2));
+        }
+
+        [Test]
+        public void BakedProfilesUseTheirOwnFloorAndSurfaceNormal()
+        {
+            App.Scene.RestoreFloorHeight(4);
+            float floor = App.Scene.FloorHeightCanvasUnits;
+            var samples = new[]
+            {
+                TrTransform.T(new Vector3(0f, 8f, 0f)),
+                TrTransform.T(new Vector3(0f, 8f, 3f)),
+                TrTransform.T(new Vector3(0f, 8f, 6f))
+            };
+            var raised = new Plane(Vector3.up, Vector3.up * 3f);
+            var slope = new Plane(Quaternion.AngleAxis(27f, Vector3.forward) * Vector3.up, Vector3.up * 5f);
+            var mesh = DrawSavedTransition("ConcreteTransition", samples, 6f, 0, 12f,
+                sampleSurfaces: new[] { default(Plane), raised, slope });
+            Vector3[] first = AtStation(0f);
+            Vector3[] second = AtStation(3f);
+            Vector3[] third = AtStation(6f);
+            Assert.That(first.Min(vertex => vertex.y), Is.EqualTo(floor).Within(kPositionTolerance));
+            Assert.That(second.Min(vertex => vertex.y), Is.EqualTo(3f).Within(kPositionTolerance));
+            Vector3[] onSlope = third.Where(vertex => Near(slope.GetDistanceToPoint(vertex), 0f)).ToArray();
+            Assert.That(onSlope.Select(vertex => vertex.y).Distinct().Count(), Is.GreaterThanOrEqualTo(2));
+
+            Vector3[] AtStation(float z) => mesh.vertices.Where(vertex => Near(vertex.z, z)).ToArray();
+        }
+
+        [Test]
+        public void ConstructionRayUsesTheNearestUpwardSurface()
+        {
+            Vector3[] points =
+            {
+                new(-1f, 5f, -1f), new(-1f, 5f, 1f), new(1f, 5f, 0f),
+                new(-1f, 1f, -1f), new(-1f, 1f, 1f), new(1f, 2f, 0f)
+            };
+            int[] triangles = { 0, 2, 1, 3, 4, 5 };
+            var ray = new Ray(Vector3.up * 8f, Vector3.down);
+            float depth = 12f;
+            Assert.That(SplineStrokePicker.TryHitTriangles(ray, points, triangles, 0, triangles.Length,
+                ref depth, true, out var normal), Is.True);
+            Assert.That(ray.GetPoint(depth).y, Is.EqualTo(1.5f).Within(kPositionTolerance));
+            Assert.That(Vector3.Dot(normal, Vector3.up), Is.GreaterThan(0.8f));
+            Assert.That(Vector3.Dot(normal, points[5] - points[3]), Is.EqualTo(0f).Within(kPositionTolerance));
+        }
+
         [Test]
         public void IntegratedPoolCopingMatchesItsEditedProfilePreview()
         {
@@ -290,7 +355,7 @@ namespace TiltBrush
 
         private Mesh DrawSavedTransition(string asset, IReadOnlyList<TrTransform> samples, float radius,
             int turns, float deckInches, TrTransform[] controls = null, bool? draftClosed = null,
-            TransitionFinishSettings finish = default)
+            TransitionFinishSettings finish = default, Plane surface = default, Plane[] sampleSurfaces = null)
         {
             var descriptor = AssetDatabase.LoadAssetAtPath<BrushDescriptor>(
                 $"Assets/Resources/Brushes/Basic/Transition/{asset}.asset");
@@ -323,6 +388,11 @@ namespace TiltBrush
                 {
                     m_Flags = flags,
                     m_TransitionFinish = finish,
+                    m_Construction = new ConstructionStrokeSettings
+                    {
+                        SurfaceBase = surface,
+                        SampleSurfaceBases = sampleSurfaces
+                    },
                     m_SplineKnotCount = controls?.Length ?? 0,
                     m_SplineControlPoints = controls,
                     m_ControlPoints = points

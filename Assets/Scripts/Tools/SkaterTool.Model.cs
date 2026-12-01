@@ -19,6 +19,7 @@ namespace TiltBrush
         private readonly Transform[] m_BoardTrucks = new Transform[2];
         private readonly List<(Transform Wheel, Quaternion RestRotation)> m_BoardWheels = new();
         private Material m_BoardMaterial;
+        private Dictionary<Material, Material> m_StartPreviewMaterials;
         private Transform m_BoardVisuals;
         private float m_WheelAngle;
 
@@ -117,6 +118,102 @@ namespace TiltBrush
 
         internal static float AdvanceWheelAngle(float angle, float speedMeters, float dt) =>
             Mathf.Repeat(angle + speedMeters * dt * Mathf.Rad2Deg / kBoardWheelRadius, 360f);
+
+        internal static SkaterTool CreateStartPreview(Transform parent)
+        {
+            // Keep the rig builder inactive so the preview never runs the skating tool.
+            var owner = new GameObject("Skater start rig");
+            owner.SetActive(false);
+            owner.transform.SetParent(parent, false);
+            var preview = owner.AddComponent<SkaterTool>();
+            preview.BuildSkaterModel(parent, placementPreview: true);
+            preview.m_Model.name = "Skater start";
+            preview.ConfigureStartPreviewGraphics(parent.gameObject.layer);
+            preview.m_Model.gameObject.SetActive(false);
+            return preview;
+        }
+
+        internal void SetStartPreviewParent(Transform parent)
+        {
+            if (m_Model.parent != parent)
+                m_Model.SetParent(parent, worldPositionStays: true);
+        }
+
+        internal void ShowStartPreview(TrTransform? pose, float sceneScale)
+        {
+            if (pose is not TrTransform placement)
+            {
+                m_Model.gameObject.SetActive(false);
+                return;
+            }
+
+            m_SceneScale = sceneScale;
+            Vector3 clearance = placement.rotation * Vector3.up * (WheelRadius + 0.01f * RideMeter);
+            m_Model.SetPositionAndRotation(placement.translation + clearance, placement.rotation);
+            m_Model.localScale = Vector3.one * (RideMeter / m_Model.parent.lossyScale.x);
+            m_Model.gameObject.SetActive(true);
+        }
+
+        private void ConfigureStartPreviewGraphics(int layer)
+        {
+            var shader = Resources.Load<Shader>("SkaterAvatar/SkaterPlacementPreview");
+            m_StartPreviewMaterials = new Dictionary<Material, Material>();
+            foreach (var renderer in m_Model.GetComponentsInChildren<Renderer>())
+            {
+                if (!renderer.enabled)
+                    continue;
+
+                renderer.gameObject.layer = layer;
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                renderer.allowOcclusionWhenDynamic = false;
+                if (renderer is SkinnedMeshRenderer skin)
+                    skin.updateWhenOffscreen = true;
+                if (shader == null)
+                    continue;
+
+                var materials = renderer.sharedMaterials;
+                for (int i = 0; i < materials.Length; ++i)
+                {
+                    var source = materials[i];
+                    if (source == null)
+                        continue;
+
+                    if (!m_StartPreviewMaterials.TryGetValue(source, out var xray))
+                    {
+                        xray = new Material(shader) { name = "Skater placement X-ray" };
+                        if (source.HasProperty("_Cutoff") && source.GetFloat("_Cutoff") > 0f &&
+                            source.HasProperty("_MainTex"))
+                        {
+                            xray.SetFloat("_Cutoff", source.GetFloat("_Cutoff"));
+                            xray.SetTexture("_MainTex", source.GetTexture("_MainTex"));
+                            xray.SetTextureOffset("_MainTex", source.GetTextureOffset("_MainTex"));
+                            xray.SetTextureScale("_MainTex", source.GetTextureScale("_MainTex"));
+                        }
+                        m_StartPreviewMaterials.Add(source, xray);
+                    }
+                    materials[i] = xray;
+                }
+                renderer.sharedMaterials = materials;
+            }
+        }
+
+        internal void DestroyStartPreview()
+        {
+            if (m_Model != null)
+            {
+                m_Model.gameObject.SetActive(false);
+                Destroy(m_Model.gameObject);
+            }
+            if (m_StartPreviewMaterials != null)
+            {
+                foreach (var material in m_StartPreviewMaterials.Values)
+                    Destroy(material);
+                m_StartPreviewMaterials.Clear();
+            }
+            ReleaseSkaterModel();
+            Destroy(gameObject);
+        }
 
         private void ReleaseSkaterModel()
         {

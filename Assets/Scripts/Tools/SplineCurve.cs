@@ -87,6 +87,15 @@ namespace TiltBrush
             return Quaternion.LookRotation(tangent, up);
         }
 
+        internal static (Quaternion Heading, float Scale) SampleInsertionSettings(
+            IReadOnlyList<TrTransform> knots, int index, bool closed, float t)
+        {
+            int last = knots.Count - 1;
+            var before = knots[index > 0 ? index - 1 : closed ? last : 0];
+            var after = knots[index <= last ? index : closed ? 0 : last];
+            return (Quaternion.Slerp(before.rotation, after.rotation, t), Mathf.Lerp(before.scale, after.scale, t));
+        }
+
         internal static int GetSampleCount(int knotCount, bool closed) =>
             1 + (closed ? knotCount : knotCount - 1) * SamplesPerSegment;
 

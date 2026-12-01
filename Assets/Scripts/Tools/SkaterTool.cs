@@ -429,20 +429,29 @@ namespace TiltBrush
             CarouselFrameTiming.AttachToSkaterHud(m_TimingHud.Label);
             m_TimingHud.Label.gameObject.SetActive(m_ShowTimingHud);
             CreateSkaterLocator(head);
-            m_Heading = Vector3.ProjectOnPlane(head.forward, Vector3.up).normalized;
+            TrTransform? startPose = App.Scene.SkaterStartPose;
+            if (startPose.HasValue)
+                startPose = App.Scene.Pose * startPose.Value;
+            Vector3 forward = startPose.HasValue ? startPose.Value.rotation * Vector3.forward : head.forward;
+            m_Heading = Vector3.ProjectOnPlane(forward, Vector3.up).normalized;
             if (m_Heading == Vector3.zero)
                 m_Heading = Vector3.forward;
-            m_Spawn = head.position + m_Heading * (2f * kMeter);
+            m_Spawn = startPose?.translation ?? (head.position + m_Heading * (2f * kMeter));
             m_FloorY = App.ActiveCanvas.transform.TransformPoint(
                 0f, App.Scene.FloorHeightCanvasUnits, 0f).y;
             AddTrack(m_FloorY);
             ApplyRampPassthrough();
             PrepareSkaterOcclusion();
-            // Spawn on the first surface within reach, using the calibrated floor as the fallback.
-            m_Spawn.y = Mathf.Max(head.position.y, m_FloorY) + 0.35f * RideMeter;
+            // A placed start already gives the contact height. Probe close to it so stacked track
+            // surfaces cannot change the selected start, and retain the original headset fallback.
+            Vector3 groundProbe = m_Spawn;
+            groundProbe.y = startPose.HasValue
+                ? m_Spawn.y + 0.03f * RideMeter
+                : Mathf.Max(head.position.y, m_FloorY) + 0.35f * RideMeter;
+            float reach = startPose.HasValue ? 0.06f * RideMeter : groundProbe.y - m_FloorY + RideMeter;
             Physics.SyncTransforms();
-            m_Spawn.y = (TryGround(m_Spawn, m_Spawn.y - m_FloorY + RideMeter, out var start)
-                ? start.point.y : m_FloorY) + WheelRadius + 0.01f * RideMeter;
+            m_Spawn.y = (TryGround(groundProbe, reach, out var start)
+                ? start.point.y : startPose?.translation.y ?? m_FloorY) + WheelRadius + 0.01f * RideMeter;
 
             var bodyObject = new GameObject("Skateboard physics");
             bodyObject.transform.SetParent(m_Simulation.transform);
@@ -870,7 +879,9 @@ namespace TiltBrush
             UpdateRideAudio();
         }
 
-        private void CreateModel(Transform parent)
+        private void CreateModel(Transform parent) => BuildSkaterModel(parent, placementPreview: false);
+
+        private void BuildSkaterModel(Transform parent, bool placementPreview)
         {
             m_Model = new GameObject("Skater and board").transform;
             m_Model.SetParent(parent, false);
@@ -915,8 +926,8 @@ namespace TiltBrush
             m_PushShin = Shape("Push shin", PrimitiveType.Capsule, Vector3.zero, Vector3.one, pants);
             m_AvatarBoardParts = boardParts;
             m_AvatarFallbackEnd = m_Model.childCount;
-            CreateSkaterAvatar();
-            if (!IsAnimationTool)
+            CreateSkaterAvatar(showSkeleton: !placementPreview);
+            if (!placementPreview && !IsAnimationTool)
                 CreateSkaterXRay();
             PoseRider(0f);
         }
@@ -1060,7 +1071,7 @@ namespace TiltBrush
             armSwing += travel * (0.027f * sway) + Vector3.up * (0.012f * sway);
             PoseArm(m_FrontArm, 1f, stride, tuck, extension, armSwing + counterbalance);
             PoseArm(m_BackArm, -1f, stride, tuck, extension, -armSwing + counterbalance);
-            PosePunkAvatar(frontAlignment, backAlignment, travel, heelLift, switchPush, bodyRoll, torsoEdit);
+            PosePunkAvatar(frontAlignment, backAlignment, travel, heelLift, switchPush, bodyRoll, pelvisEdit.Position, torsoEdit);
         }
 
         private void PoseArm((Transform Upper, Transform Forearm, Transform Hand) arm, float side,

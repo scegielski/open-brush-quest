@@ -158,6 +158,12 @@ namespace TiltBrush
             var ray = new Ray(new Vector3(0, 1, 4 * kInch), Vector3.down);
             Assert.That(brush.Raycast(ray, 2, out var hit), Is.True);
             Assert.That(hit.Position.y, Is.EqualTo(heights[4]).Within(0.0001f));
+            var stroke = new Stroke { m_Type = Stroke.Type.BrushStroke, m_Object = brush.gameObject };
+            float depth = 2f;
+            Assert.That(new SplineStrokePicker().TryHitConstructionSurface(stroke, ray, ref depth, out var normal), Is.True);
+            Assert.That(Vector3.Distance(ray.GetPoint(depth), hit.Position), Is.LessThan(0.0001f));
+            Assert.That(normal.y, Is.GreaterThan(0.9f));
+            Assert.That(Mathf.Abs(normal.z), Is.GreaterThan(0.005f));
 
             var saved = new SlabSculptData { Rows = brush.Rows, Columns = brush.Columns,
                 Heights = brush.CopySculptHeights() };
@@ -166,6 +172,79 @@ namespace TiltBrush
             Assert.That(denser.Columns, Is.EqualTo(5));
             Assert.That(denser.GetVertex(6).y, Is.EqualTo(0.02f).Within(0.0001f));
             Assert.That(denser.GetVertex(24).y, Is.EqualTo(0.08f).Within(0.0001f));
+        }
+
+        [Test]
+        public void PointSnappingFindsTheClosestTopEvenAtTheSlabEdge()
+        {
+            var brush = Draw(Dimensions(width: 8, grid: 4), new[] { Vector3.zero, Vector3.forward * 8 });
+            Vector3 cursor = new Vector3(5f, 2f, 4f) * kInch;
+            Vector3 edge = new Vector3(4f, 0f, 4f) * kInch;
+            Assert.That(brush.TryClosestPointOnTop(cursor, 2f * kInch, out _), Is.False);
+            Assert.That(brush.TryClosestPointOnTop(cursor, 3f * kInch, out var point), Is.True);
+            Assert.That(Vector3.Distance(point, edge), Is.LessThan(1e-4f));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void AnchoredRampSpanFollowsSculptedSlabAtTheRidingToe(bool bothKnotsAnchored)
+        {
+            var slab = Draw(Dimensions(width: 16, grid: 4), new[] { Vector3.zero, Vector3.forward * 16 });
+            var heights = slab.CopySculptHeights();
+            // Raise the middle of the slab more at the riding toe than under the coping.
+            for (int column = 0; column < slab.Columns; column++)
+                heights[2 * slab.Columns + column] = column * kInch;
+            slab.ApplySculptHeights(heights);
+
+            var start = new Vector3(0f, 16f, 1f) * kInch;
+            var end = new Vector3(0f, 16f, 15f) * kInch;
+            var knots = new[] { TrTransform.T(start), TrTransform.T((start + end) / 2f), TrTransform.T(end) };
+            var floor = new Plane(Vector3.up, Vector3.zero);
+            var rimMidpoint = new Plane(Vector3.up, Vector3.up * (2f * kInch));
+            var knotBases = new[] { floor, bothKnotsAnchored ? rimMidpoint : default, floor };
+            var points = new List<PointerManager.ControlPoint>();
+            int stride = SplineCurve.SamplesPerSegment;
+            for (int i = 0; i <= 2 * stride; i++)
+                points.Add(new PointerManager.ControlPoint { m_Pos = Vector3.Lerp(start, end, i / (2f * stride)) });
+            var bases = Enumerable.Repeat(floor, points.Count).ToArray();
+            bases[stride] = knotBases[1];
+
+            RampSplineTopology.FollowSlabSpans(knots, knotBases, points, bases, new[] { slab },
+                new List<SlabBrush>(), TrTransform.identity, closed: false, orientToGeometry: false, floorHeight: 0f,
+                (index, plane) => points[index].m_Pos + Vector3.right * (4f * kInch));
+            Assert.That(-bases[stride].distance,
+                Is.EqualTo((bothKnotsAnchored ? 3f : 0f) * kInch).Within(0.0001f));
+            foreach (int adjacent in new[] { stride - 1, stride + 1 })
+                Assert.That(Mathf.Abs(bases[adjacent].distance - bases[stride].distance),
+                    Is.LessThan(0.25f * kInch));
+            Assert.That(knotBases[1], Is.EqualTo(bothKnotsAnchored ? rimMidpoint : default(Plane)));
+            Assert.That(bases[0], Is.EqualTo(floor));
+            Assert.That(bases[^1], Is.EqualTo(floor));
+        }
+
+        [Test]
+        public void MovingAnAnchoredKnotResamplesTheSameSlabAtANewHeight()
+        {
+            var slab = Draw(Dimensions(width: 8, grid: 4), new[] { Vector3.zero, Vector3.forward * 16 });
+            var heights = slab.CopySculptHeights();
+            for (int row = 0; row < slab.Rows; row++)
+                for (int column = 0; column < slab.Columns; column++)
+                    heights[row * slab.Columns + column] = row * 3f * kInch;
+            slab.ApplySculptHeights(heights);
+
+            var knot = new Vector3(0f, 5f, 1f) * kInch;
+            var anchor = new Plane(Vector3.up, Vector3.up * (0.75f * kInch));
+            var boundSlab = RampSplineTopology.FindAnchoredSlab(knot, anchor, new[] { slab }, TrTransform.identity);
+            Assert.That(boundSlab, Is.SameAs(slab));
+
+            var moved = new Vector3(0f, 5f, 13f) * kInch;
+            Assert.That(RampSplineTopology.TryGetSlabSurface(boundSlab, TrTransform.identity, moved, false,
+                out var resampled), Is.True);
+            Assert.That(-resampled.distance, Is.EqualTo(9.75f * kInch).Within(0.0001f));
+            Assert.That(RampSplineTopology.FindAnchoredSlab(moved, resampled, new[] { slab }, TrTransform.identity),
+                Is.SameAs(slab));
+            Assert.That(RampSplineTopology.TryGetSlabSurface(boundSlab, TrTransform.identity,
+                moved + Vector3.right * (6f * kInch), false, out _), Is.False);
         }
 
         [Test]

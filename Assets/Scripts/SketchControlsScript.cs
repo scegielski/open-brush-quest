@@ -6181,6 +6181,7 @@ namespace TiltBrush
                 App.Scene.FloorHeightHalfInches != 0 || App.Scene.HasFloorHeightEdits ||
                 App.Scene.ConstructionPlaneOffsetHalfInches != 0 || App.Scene.HasConstructionPlaneEdits ||
                 App.Scene.SceneScaleTenths != SceneScript.DefaultSceneScaleTenths || App.Scene.HasSceneScaleEdits ||
+                App.Scene.SkaterStartPose.HasValue || App.Scene.HasSkaterStartEdits ||
                 SceneSettings.m_Instance.EnvironmentChanged ||
                 LightsControlScript.m_Instance.LightsChanged ||
                 m_WidgetManager.ModelWidgets.Any(w => w.gameObject.activeSelf) ||

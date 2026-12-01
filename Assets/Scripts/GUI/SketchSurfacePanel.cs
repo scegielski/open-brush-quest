@@ -27,6 +27,7 @@ namespace TiltBrush
         private bool m_FreePaintMode = false;
 
         private BaseTool[] m_Tools;
+        private FreePaintTool m_SkaterStartTool;
         private int m_ActiveToolIndex;
         private float m_ToolSelectionAggregateValue;
         private float m_ToolSelectionThreshold = 0.2f;
@@ -92,6 +93,7 @@ namespace TiltBrush
             // because the tools themselves need the rest of the app to be up.
             m_Tools = GetComponentsInChildren<BaseTool>(true);
             m_ActiveToolIndex = 0;
+            m_SkaterStartTool = GetToolOfType(BaseTool.ToolType.FreePaintTool) as FreePaintTool;
         }
 
         void Start()
@@ -126,8 +128,19 @@ namespace TiltBrush
             m_ToolHideRequested = false;
         }
 
+        void LateUpdate()
+        {
+            if (m_SkaterStartTool != null)
+            {
+                bool visible = ActiveToolType is not (BaseTool.ToolType.SkaterTool or BaseTool.ToolType.AnimationEditor);
+                m_SkaterStartTool.UpdateSkaterStartVisual(transform, ActiveTool == m_SkaterStartTool, visible);
+            }
+        }
+
         void OnDisable()
         {
+            if (m_SkaterStartTool != null)
+                m_SkaterStartTool.HideSkaterStartAvatar();
             m_AddedNewPoseListener = false;
             App.VrSdk.OnNewControllerPosesApplied -= OnNewPoses;
         }

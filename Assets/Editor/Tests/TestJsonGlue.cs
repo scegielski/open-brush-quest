@@ -97,6 +97,18 @@ namespace TiltBrush
         }
 
         [Test]
+        public void SkaterStartPoseRoundTripsAndIsOptional()
+        {
+            var pose = TrTransform.TR(new Vector3(5, 2, -3), Quaternion.Euler(0, 132, 0));
+            var metadata = Deserialize<SketchMetadata>(Serialize(new SketchMetadata { SkaterStartPose = pose }));
+
+            Assert.That(metadata.SkaterStartPose, Is.Not.Null);
+            AssertAlmostEqual(pose, metadata.SkaterStartPose.Value);
+            Assert.That(Deserialize<SketchMetadata>("{}").SkaterStartPose, Is.Null);
+            Assert.That(Serialize(new SketchMetadata()), Does.Not.Contain(nameof(SketchMetadata.SkaterStartPose)));
+        }
+
+        [Test]
         public void TestReadTrTransform()
         {
             var xf = Deserialize<TrTransform>("[ [0,1,0], [0,0,0,1], 3]");

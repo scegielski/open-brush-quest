@@ -53,8 +53,10 @@ namespace TiltBrush
         public override bool NeedsSave { get { return true; } }
 
         internal ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints,
-            TrTransform[] splinePoints, List<Color32?> colors, SketchMemoryScript.StrokeFlags flags)
-            : this(stroke, newControlPoints, splinePoints, splinePoints.Length, colors, flags, stroke.m_BrushSize)
+            TrTransform[] splinePoints, List<Color32?> colors, SketchMemoryScript.StrokeFlags flags,
+            ConstructionStrokeSettings? construction = null)
+            : this(stroke, newControlPoints, splinePoints, splinePoints.Length, colors, flags, stroke.m_BrushSize,
+                construction: construction)
         {
         }
 

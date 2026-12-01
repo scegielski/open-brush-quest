@@ -416,6 +416,16 @@ namespace TiltBrush
                     TrTransform.TR(leftTransform * point.translation,
                         rotatePoints ? leftTransform.rotation * point.rotation : point.rotation));
 
+            if (m_Construction.HasSurfaceBase)
+                m_Construction.SurfaceBase = leftTransform * m_Construction.SurfaceBase;
+            if (HasSampleSurfaceBases)
+                m_Construction.SampleSurfaceBases = Array.ConvertAll(m_Construction.SampleSurfaceBases, TransformSurfaceBase);
+            if (HasKnotSurfaceBases)
+                m_Construction.KnotSurfaceBases = Array.ConvertAll(m_Construction.KnotSurfaceBases, TransformSurfaceBase);
+
+            Plane TransformSurfaceBase(Plane plane) =>
+                ConstructionStrokeSettings.IsSurfaceBase(plane) ? leftTransform * plane : default;
+
             float scale = absoluteScale ? Mathf.Abs(leftTransform.scale) : leftTransform.scale;
             m_BrushScale *= scale;
             ScaleSlabSculpt(scale);
@@ -439,6 +449,27 @@ namespace TiltBrush
                     TrTransform.TR(leftTransform.MultiplyPoint3x4(point.translation),
                         rotatePoints ? leftTransform.rotation * point.rotation : point.rotation));
 
+            if (m_Construction.HasSurfaceBase || HasSampleSurfaceBases || HasKnotSurfaceBases)
+            {
+                var normalTransform = leftTransform.inverse.transpose;
+                if (m_Construction.HasSurfaceBase)
+                    m_Construction.SurfaceBase = TransformSurfaceBase(m_Construction.SurfaceBase);
+                if (HasSampleSurfaceBases)
+                    m_Construction.SampleSurfaceBases = Array.ConvertAll(m_Construction.SampleSurfaceBases,
+                        TransformSurfaceBase);
+                if (HasKnotSurfaceBases)
+                    m_Construction.KnotSurfaceBases = Array.ConvertAll(m_Construction.KnotSurfaceBases,
+                        TransformSurfaceBase);
+
+                Plane TransformSurfaceBase(Plane plane)
+                {
+                    if (!ConstructionStrokeSettings.IsSurfaceBase(plane))
+                        return default;
+                    Vector3 point = leftTransform.MultiplyPoint3x4(-plane.normal * plane.distance);
+                    Vector3 normal = normalTransform.MultiplyVector(plane.normal);
+                    return new Plane(normal, point);
+                }
+            }
             float scale = Mathf.Abs(leftTransform.lossyScale.x);
             m_BrushScale *= scale;
             ScaleSlabSculpt(scale);

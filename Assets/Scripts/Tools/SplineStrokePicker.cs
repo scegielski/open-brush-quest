@@ -22,19 +22,44 @@ namespace TiltBrush
             m_IndexMesh = null;
         }
 
-        internal bool TryHitStroke(Stroke stroke, GameObject editPreview, Ray roomRay, ref float roomDepth)
+        internal bool TryHitStroke(Stroke stroke, GameObject editPreview, Ray roomRay, ref float roomDepth) =>
+            TryHitStroke(stroke, editPreview, roomRay, ref roomDepth, false, out _);
+
+        internal bool TryHitConstructionSurface(Stroke stroke, Ray roomRay, ref float roomDepth, out Vector3 normal)
         {
-            if (editPreview != null && editPreview.activeInHierarchy)
-                return TryHitObject(editPreview, roomRay, ref roomDepth);
-
-            if (stroke.m_Type == Stroke.Type.BatchedBrushStroke)
-                return TryHitSubset(stroke.m_BatchSubset, roomRay, ref roomDepth);
-
-            return TryHitObject(stroke.m_Object, roomRay, ref roomDepth);
+            var obj = stroke.m_Object;
+            if (obj != null && obj.activeInHierarchy && obj.TryGetComponent(out SlabBrush slab))
+            {
+                // Slabs already index the sculpted top by row, so large slabs don't require a mesh scan.
+                normal = default;
+                if (!slab.Raycast(roomRay, roomDepth, out var hit))
+                    return false;
+                Vector3 slabNormal = slab.SurfaceNormal(hit);
+                if (Vector3.Dot(slabNormal, -roomRay.direction) < 0.1f)
+                    return false;
+                roomDepth = Vector3.Distance(roomRay.origin, hit.Position);
+                normal = slabNormal;
+                return true;
+            }
+            return TryHitStroke(stroke, null, roomRay, ref roomDepth, true, out normal);
         }
 
-        private bool TryHitObject(GameObject obj, Ray roomRay, ref float roomDepth)
+        private bool TryHitStroke(Stroke stroke, GameObject editPreview, Ray roomRay, ref float roomDepth,
+            bool frontFacingOnly, out Vector3 normal)
         {
+            if (editPreview != null && editPreview.activeInHierarchy)
+                return TryHitObject(editPreview, roomRay, ref roomDepth, frontFacingOnly, out normal);
+
+            if (stroke.m_Type == Stroke.Type.BatchedBrushStroke)
+                return TryHitSubset(stroke.m_BatchSubset, roomRay, ref roomDepth, frontFacingOnly, out normal);
+
+            return TryHitObject(stroke.m_Object, roomRay, ref roomDepth, frontFacingOnly, out normal);
+        }
+
+        private bool TryHitObject(GameObject obj, Ray roomRay, ref float roomDepth, bool frontFacingOnly,
+            out Vector3 normal)
+        {
+            normal = default;
             if (obj == null || !obj.activeInHierarchy)
                 return false;
 
@@ -42,14 +67,20 @@ namespace TiltBrush
             obj.GetComponentsInChildren(false, m_Filters);
             foreach (var filter in m_Filters)
             {
-                if (filter.TryGetComponent<Renderer>(out var renderer) && renderer.enabled)
-                    hit |= TryHitMesh(filter, roomRay, ref roomDepth);
+                if (filter.TryGetComponent<Renderer>(out var renderer) && renderer.enabled &&
+                    TryHitMesh(filter, roomRay, ref roomDepth, frontFacingOnly, out var surfaceNormal))
+                {
+                    hit = true;
+                    normal = surfaceNormal;
+                }
             }
             return hit;
         }
 
-        private bool TryHitSubset(BatchSubset subset, Ray roomRay, ref float roomDepth)
+        private bool TryHitSubset(BatchSubset subset, Ray roomRay, ref float roomDepth, bool frontFacingOnly,
+            out Vector3 normal)
         {
+            normal = default;
             var batch = subset?.m_ParentBatch;
             if (batch == null || !subset.m_Active || !batch.gameObject.activeInHierarchy ||
                 !TryEnterBounds(batch.transform, subset.m_Bounds, roomRay, roomDepth,
@@ -84,14 +115,19 @@ namespace TiltBrush
             }
 
             int end = Mathf.Min(subset.m_iTriIndex + subset.m_nTriIndex, indexCount);
-            if (!TryHitTriangles(ray, vertices, indices, subset.m_iTriIndex, end, ref depth))
+            if (!TryHitTriangles(ray, vertices, indices, subset.m_iTriIndex, end, ref depth, frontFacingOnly,
+                    out var localNormal))
                 return false;
             roomDepth = depth / distanceScale;
+            if (frontFacingOnly)
+                normal = batch.transform.worldToLocalMatrix.transpose.MultiplyVector(localNormal).normalized;
             return true;
         }
 
-        private bool TryHitMesh(MeshFilter filter, Ray roomRay, ref float roomDepth)
+        private bool TryHitMesh(MeshFilter filter, Ray roomRay, ref float roomDepth, bool frontFacingOnly,
+            out Vector3 normal)
         {
+            normal = default;
             var mesh = filter.sharedMesh;
             if (mesh == null || !mesh.isReadable ||
                 !TryEnterBounds(filter.transform, mesh.bounds, roomRay, roomDepth,
@@ -105,7 +141,13 @@ namespace TiltBrush
                 if (mesh.GetTopology(submesh) != MeshTopology.Triangles)
                     continue;
                 var indices = ReadIndices(mesh, submesh);
-                hit |= TryHitTriangles(ray, vertices, indices, 0, m_Indices.Count, ref depth);
+                if (TryHitTriangles(ray, vertices, indices, 0, m_Indices.Count, ref depth, frontFacingOnly,
+                        out var localNormal))
+                {
+                    hit = true;
+                    if (frontFacingOnly)
+                        normal = filter.transform.worldToLocalMatrix.transpose.MultiplyVector(localNormal).normalized;
+                }
             }
             if (hit)
                 roomDepth = depth / distanceScale;
@@ -147,11 +189,12 @@ namespace TiltBrush
             return m_Indices.GetBackingArray();
         }
 
-        private static bool TryHitTriangles(Ray ray, Vector3[] vertices, int[] indices, int start, int end,
-            ref float depth)
+        internal static bool TryHitTriangles(Ray ray, Vector3[] vertices, int[] indices, int start, int end,
+            ref float depth, bool frontFacingOnly, out Vector3 normal)
         {
             const float edgeTolerance = 1e-5f;
             bool hit = false;
+            normal = default;
             for (int index = start; index + 2 < end; index += 3)
             {
                 Vector3 first = vertices[indices[index]];
@@ -159,7 +202,7 @@ namespace TiltBrush
                 Vector3 edge2 = vertices[indices[index + 2]] - first;
                 Vector3 across = Vector3.Cross(ray.direction, edge2);
                 float determinant = Vector3.Dot(edge1, across);
-                if (Mathf.Abs(determinant) < 1e-8f)
+                if (frontFacingOnly ? determinant < 1e-8f : Mathf.Abs(determinant) < 1e-8f)
                     continue;
 
                 float inverse = 1f / determinant;
@@ -176,6 +219,14 @@ namespace TiltBrush
                 float candidate = Vector3.Dot(edge2, offset) * inverse;
                 if (candidate >= 0f && candidate < depth)
                 {
+                    if (frontFacingOnly)
+                    {
+                        var faceNormal = Vector3.Cross(edge1, edge2).normalized;
+                        // A vertical or near-vertical face cannot serve as the floor here.
+                        if (Vector3.Dot(faceNormal, -ray.direction) < 0.1f)
+                            continue;
+                        normal = faceNormal;
+                    }
                     depth = candidate;
                     hit = true;
                 }

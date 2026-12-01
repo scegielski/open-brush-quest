@@ -807,8 +807,7 @@ namespace TiltBrush
                 // Set each panel close to Tools while allowing for its own height.
                 float height = panel.Type switch
                 {
-                    BasePanel.PanelType.SnapSettings => 3.55f,
-                    BasePanel.PanelType.GuideTools => 2.25f,
+                    BasePanel.PanelType.SnapSettings => 2.6f,
                     BasePanel.PanelType.Lights => 2.8f,
                     BasePanel.PanelType.SceneSettings or BasePanel.PanelType.ConstructionPlane => 3.55f,
                     _ => 2.9f,
@@ -843,7 +842,7 @@ namespace TiltBrush
 
         private static bool IsMobileUpperToolsPanel(BasePanel.PanelType type) =>
             type is BasePanel.PanelType.Spline or BasePanel.PanelType.SnapSettings or
-                BasePanel.PanelType.GuideTools or BasePanel.PanelType.Lights or
+                BasePanel.PanelType.Lights or
                 BasePanel.PanelType.SceneSettings or BasePanel.PanelType.ConstructionPlane;
 
         private static bool HasUpperToolControls =>

@@ -49,6 +49,14 @@ namespace TiltBrush
         public int StairTreads;
         public int RailRadiusHalfInches;
         public int SlabEdgeCoping;
+        // SketchWriter persists these planes in canvas space.
+        [NonSerialized] public Plane SurfaceBase;
+        // In each array a default plane uses the build plane. Treat the arrays as immutable.
+        [NonSerialized] public Plane[] SampleSurfaceBases;
+        [NonSerialized] public Plane[] KnotSurfaceBases;
+
+        internal bool HasSurfaceBase => IsSurfaceBase(SurfaceBase);
+        internal static bool IsSurfaceBase(Plane plane) => plane.normal.sqrMagnitude > 0.5f;
 
         internal bool HasOverrides => HasBase || SolidSlab || StairTreads != 0 ||
             RailRadiusHalfInches != 0 || SlabEdgeCoping != 0;
@@ -104,6 +112,14 @@ namespace TiltBrush
         public SlabDimensions m_SlabDimensions;
         public ConstructionStrokeSettings m_Construction;
         public SlabSculptData m_SlabSculpt;
+
+        internal bool HasSampleSurfaceBases =>
+            m_Construction.SampleSurfaceBases is { Length: > 0 } planes && planes.Length == m_ControlPoints?.Length;
+
+        internal bool HasKnotSurfaceBases =>
+            m_SplineControlPoints is { Length: >= 2 and <= SplineCurve.MaxKnots } knots &&
+            knots.Length == m_SplineKnotCount && m_Construction.KnotSurfaceBases?.Length == knots.Length;
+
         // Seed for deterministic pseudo-random numbers for geometry generation.
         // Not currently serialized.
         public int m_Seed;
@@ -154,6 +170,8 @@ namespace TiltBrush
                 this.m_TransitionFinish = existing.m_TransitionFinish;
                 this.m_SlabDimensions = existing.m_SlabDimensions;
                 this.m_Construction = existing.m_Construction;
+                this.m_Construction.SampleSurfaceBases = (Plane[])existing.m_Construction.SampleSurfaceBases?.Clone();
+                this.m_Construction.KnotSurfaceBases = (Plane[])existing.m_Construction.KnotSurfaceBases?.Clone();
                 this.m_SlabSculpt = existing.m_SlabSculpt?.Clone();
                 this.m_Seed = existing.m_Seed;
                 this.m_Group = existing.m_Group;

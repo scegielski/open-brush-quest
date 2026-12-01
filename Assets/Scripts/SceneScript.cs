@@ -51,6 +51,7 @@ namespace TiltBrush
         private int m_SavedFloorHeightHalfInches;
         private int m_SavedConstructionPlaneOffsetHalfInches;
         private int m_SavedSceneScaleTenths = DefaultSceneScaleTenths;
+        private TrTransform? m_SavedSkaterStartPose;
 
         internal const int DefaultSceneScaleTenths = 10;
         internal const int MinSceneScaleTenths = 1;
@@ -71,6 +72,10 @@ namespace TiltBrush
         internal bool HasConstructionPlaneEdits => ConstructionPlaneOffsetHalfInches != m_SavedConstructionPlaneOffsetHalfInches;
         internal int SceneScaleTenths { get; private set; } = DefaultSceneScaleTenths;
         internal bool HasSceneScaleEdits => SceneScaleTenths != m_SavedSceneScaleTenths;
+
+        // Scene space keeps the start aligned with the sketch when calibration or scale changes.
+        internal TrTransform? SkaterStartPose { get; private set; }
+        internal bool HasSkaterStartEdits => SkaterStartPose != m_SavedSkaterStartPose;
 
         internal bool CanEditFloorHeight => App.Instance != null && App.Instance.IsInStateThatAllowsPainting() &&
             SketchControlsScript.m_Instance?.IsViewOnly != true &&
@@ -162,6 +167,58 @@ namespace TiltBrush
             public override bool NeedsSave => true;
             protected override void OnRedo() => m_Scene.ChangeSceneScale(m_After);
             protected override void OnUndo() => m_Scene.ChangeSceneScale(m_Before);
+        }
+
+        internal void SetSkaterStartPose(TrTransform? pose)
+        {
+            if (!CanEditFloorHeight)
+                return;
+
+            TrTransform? start = NormalizeSkaterStartPose(pose);
+            if ((pose.HasValue && !start.HasValue) || SkaterStartPose == start)
+                return;
+
+            SketchMemoryScript.m_Instance.PerformAndRecordCommand(new SkaterStartCommand(this, start));
+        }
+
+        internal void RestoreSkaterStartPose(TrTransform? pose)
+        {
+            SkaterStartPose = NormalizeSkaterStartPose(pose);
+            MarkSkaterStartPoseSaved(SkaterStartPose);
+        }
+
+        internal void MarkSkaterStartPoseSaved(TrTransform? pose) => m_SavedSkaterStartPose = pose;
+
+        private static TrTransform? NormalizeSkaterStartPose(TrTransform? pose)
+        {
+            if (!pose.HasValue || !pose.Value.IsFinite())
+                return null;
+
+            TrTransform start = pose.Value;
+            float lengthSquared = Quaternion.Dot(start.rotation, start.rotation);
+            if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-6f)
+                return null;
+
+            return TrTransform.TR(start.translation,
+                TransitionBrush.HorizontalOrientation(start.rotation.normalized));
+        }
+
+        private sealed class SkaterStartCommand : BaseCommand
+        {
+            private readonly SceneScript m_Scene;
+            private readonly TrTransform? m_Before;
+            private readonly TrTransform? m_After;
+
+            public SkaterStartCommand(SceneScript scene, TrTransform? pose)
+            {
+                m_Scene = scene;
+                m_Before = scene.SkaterStartPose;
+                m_After = pose;
+            }
+
+            public override bool NeedsSave => true;
+            protected override void OnRedo() => m_Scene.SkaterStartPose = m_After;
+            protected override void OnUndo() => m_Scene.SkaterStartPose = m_Before;
         }
 
         private void ChangeBuildHeight(int halfInches, bool construction)

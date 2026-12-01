@@ -2634,4 +2634,11 @@ MonoBehaviour:
       y: 0.3515625
       width: 0.03515625
       height: 0.03515625
+  - m_texture: {fileID: 2800000, guid: b2f0f339114d408cb5efe9c71d4ece17, type: 3}
+    m_rect:
+      serializedVersion: 2
+      x: 0.5078125
+      y: 0.3515625
+      width: 0.03515625
+      height: 0.03515625
   m_padding: 8

@@ -30,17 +30,64 @@ namespace TiltBrush
             return !closed && (nearest == 0 || nearest == last) ? -1 : nearest;
         }
 
-        internal static PointerManager.ControlPoint[] OpenLoop(PointerManager.ControlPoint[] points, int cut)
+        internal static T[] OpenLoop<T>(T[] points, int cut)
         {
-            var result = new PointerManager.ControlPoint[points.Length];
+            if (points == null)
+                return null;
+            var result = new T[points.Length];
             int uniqueCount = points.Length - 1;
             for (int i = 0; i <= uniqueCount; ++i)
                 result[i] = points[(cut + i) % uniqueCount];
             return result;
         }
 
+        internal static Plane[] GetSampleSurfaceBases(StrokeData stroke)
+        {
+            var surfaces = stroke.m_Construction.SampleSurfaceBases;
+            return surfaces?.Length == stroke.m_ControlPoints.Length ? surfaces : null;
+        }
+
         internal static PointerManager.ControlPoint[] JoinPaths(PointerManager.ControlPoint[] a,
-            PointerManager.ControlPoint[] b, out bool reversed)
+            PointerManager.ControlPoint[] b, out bool reversed) =>
+            JoinPaths(a, b, null, null, out reversed, out _);
+
+        internal static PointerManager.ControlPoint[] JoinPaths(Stroke first, Stroke second,
+            out bool reversed, out Plane[] surfaceBases)
+        {
+            var aSurfaces = GetSampleSurfaceBases(first);
+            var bSurfaces = GetSampleSurfaceBases(second);
+            if (aSurfaces != null || bSurfaces != null)
+            {
+                float targetFloor = ConstructionFloor(first);
+                aSurfaces = ResolveJoinSurfaces(first, aSurfaces, targetFloor);
+                bSurfaces = ResolveJoinSurfaces(second, bSurfaces, targetFloor);
+            }
+            return JoinPaths(first.m_ControlPoints, second.m_ControlPoints, aSurfaces, bSurfaces,
+                out reversed, out surfaceBases);
+        }
+
+        private static Plane[] ResolveJoinSurfaces(Stroke stroke, Plane[] surfaces, float targetFloor)
+        {
+            float floor = ConstructionFloor(stroke);
+            Plane fallback = surfaces == null && stroke.m_Construction.HasSurfaceBase
+                ? stroke.m_Construction.SurfaceBase
+                : Mathf.Approximately(floor, targetFloor) ? default : new Plane(Vector3.up, -floor);
+            if (fallback.normal == Vector3.zero)
+                return surfaces;
+
+            // The joined stroke has one fallback floor. Preserve any different base from the other stroke.
+            var result = surfaces == null ? new Plane[stroke.m_ControlPoints.Length] : (Plane[])surfaces.Clone();
+            for (int i = 0; i < result.Length; ++i)
+            {
+                if (result[i].normal == Vector3.zero)
+                    result[i] = fallback;
+            }
+            return result;
+        }
+
+        private static PointerManager.ControlPoint[] JoinPaths(PointerManager.ControlPoint[] a,
+            PointerManager.ControlPoint[] b, Plane[] aSurfaces, Plane[] bSurfaces, out bool reversed,
+            out Plane[] surfaceBases)
         {
             int aEnd = a.Length - 1;
             int bEnd = b.Length - 1;
@@ -61,28 +108,192 @@ namespace TiltBrush
 
             bool reversedOrder = reversed;
             var path = new List<PointerManager.ControlPoint>(a.Length + b.Length);
+            var surfaces = aSurfaces != null || bSurfaces != null ? new List<Plane>(path.Capacity) : null;
             if (prepend)
                 AddB();
             for (int i = 0; i <= aEnd; ++i)
-                AddPoint(a[i]);
+                AddPoint(a[i], aSurfaces?[i] ?? default);
             if (!prepend)
                 AddB();
+            surfaceBases = surfaces?.ToArray();
             return path.ToArray();
 
             void AddB()
             {
                 for (int i = 0; i <= bEnd; ++i)
-                    AddPoint(b[reversedOrder ? bEnd - i : i]);
+                {
+                    int index = reversedOrder ? bEnd - i : i;
+                    AddPoint(b[index], bSurfaces?[index] ?? default);
+                }
             }
 
-            void AddPoint(PointerManager.ControlPoint point)
+            void AddPoint(PointerManager.ControlPoint point, Plane surface)
             {
-                if (path.Count == 0 || (path[path.Count - 1].m_Pos - point.m_Pos).sqrMagnitude > 0.000001f)
-                    path.Add(point);
+                if (path.Count != 0 && (path[path.Count - 1].m_Pos - point.m_Pos).sqrMagnitude <= 0.000001f)
+                    return;
+                path.Add(point);
+                surfaces?.Add(surface);
             }
         }
 
-        internal static Stroke BuildPiece(Stroke source, PointerManager.ControlPoint[] path, bool closed)
+        private static float ConstructionFloor(Stroke stroke) =>
+            App.Instance != null ? App.Scene.ConstructionBaseFor(stroke) : 0f;
+
+        internal static Plane InterpolateSurfaceBase(Plane a, Plane b, Vector3 aPosition, Vector3 bPosition,
+            float t, float floorHeight)
+        {
+            if (t <= 0f)
+                return a;
+            if (t >= 1f)
+                return b;
+
+            bool aMissing = a.normal == Vector3.zero;
+            bool bMissing = b.normal == Vector3.zero;
+            if (aMissing && bMissing)
+                return default;
+
+            Vector3 support = Vector3.Lerp(Support(a, aPosition, aMissing), Support(b, bPosition, bMissing), t);
+            Vector3 normal = Vector3.Slerp(aMissing ? Vector3.up : a.normal,
+                bMissing ? Vector3.up : b.normal, t);
+            return new Plane(normal, support);
+
+            Vector3 Support(Plane surface, Vector3 position, bool missing)
+            {
+                if (missing)
+                    return new Vector3(position.x, floorHeight, position.z);
+                if (Mathf.Abs(surface.normal.y) < 1e-5f)
+                    return surface.ClosestPointOnPlane(position);
+                return position - Vector3.up * (surface.GetDistanceToPoint(position) / surface.normal.y);
+            }
+        }
+
+        internal static SlabBrush FindAnchoredSlab(Vector3 knot, Plane anchor, IReadOnlyList<SlabBrush> slabs,
+            TrTransform roomFromCanvas)
+        {
+            if (anchor.normal.y <= 0.1f)
+                return null;
+
+            // Match the saved support so a different deck above or below it cannot take over.
+            const float tolerance = 0.125f * TransitionBrush.UnitsPerInch;
+            knot.y -= anchor.GetDistanceToPoint(knot) / anchor.normal.y;
+            var up = roomFromCanvas.rotation * Vector3.up;
+            var ray = new Ray(roomFromCanvas * (knot + Vector3.up * tolerance), -up);
+            var canvasFromRoom = roomFromCanvas.inverse;
+            float range = 2f * tolerance * roomFromCanvas.scale;
+            float best = tolerance;
+            SlabBrush match = null;
+            foreach (var slab in slabs)
+            {
+                if (!slab.Raycast(ray, range, out var hit) ||
+                    Vector3.Dot(slab.SurfaceNormal(hit), up) < 0.1f)
+                    continue;
+
+                float error = Mathf.Abs((canvasFromRoom * hit.Position).y - knot.y);
+                if (error <= best)
+                {
+                    best = error;
+                    match = slab;
+                }
+            }
+            return match;
+        }
+
+        internal static bool TryGetSlabSurface(SlabBrush slab, TrTransform roomFromCanvas,
+            Vector3 position, bool align, out Plane surface)
+        {
+            surface = default;
+            var up = roomFromCanvas.rotation * Vector3.up;
+            if (!slab.ProjectOntoTop(roomFromCanvas * position, up, out var hit) ||
+                Vector3.Dot(slab.SurfaceNormal(hit), up) < 0.1f)
+                return false;
+
+            var canvasFromRoom = roomFromCanvas.inverse;
+            Vector3 normal = align ? canvasFromRoom.rotation * slab.SurfaceNormal(hit, smooth: true) : Vector3.up;
+            if (normal.y < 0.1f)
+                normal = Vector3.up;
+            surface = new Plane(normal, canvasFromRoom * hit.Position);
+            return true;
+        }
+
+        internal static void FollowSlabSpans(IReadOnlyList<TrTransform> knots, IReadOnlyList<Plane> knotBases,
+            IReadOnlyList<PointerManager.ControlPoint> samples, Plane[] sampleBases, IReadOnlyList<SlabBrush> slabs,
+            List<SlabBrush> knotSlabs, TrTransform roomFromCanvas, bool closed, bool orientToGeometry, float floorHeight,
+            Func<int, Plane, Vector3> ridingToe)
+        {
+            knotSlabs.Clear();
+            if (slabs.Count == 0 || knots.Count < 2 || samples.Count != SplineCurve.GetSampleCount(knots.Count, closed))
+                return;
+
+            bool align = orientToGeometry;
+            for (int i = 0; i < knots.Count; i++)
+            {
+                var plane = knotBases[i];
+                var slab = FindAnchoredSlab(knots[i].translation, plane, slabs, roomFromCanvas);
+                knotSlabs.Add(slab);
+                align |= slab != null && plane.normal != Vector3.up;
+            }
+
+            int stride = SplineCurve.SamplesPerSegment;
+            int spanCount = closed ? knots.Count : knots.Count - 1;
+            // The rendered toe and the authored anchor are distinct. Fit the shared endpoints
+            // first so neither span joins a rim-height station to a toe-height station.
+            for (int i = 0; i < knots.Count; i++)
+            {
+                var slab = knotSlabs[i];
+                if (slab == null)
+                    continue;
+                bool followsPrevious = (closed || i > 0) && slab == knotSlabs[(i + knots.Count - 1) % knots.Count];
+                bool followsNext = (closed || i < spanCount) && slab == knotSlabs[(i + 1) % knots.Count];
+                if ((followsPrevious || followsNext) && TryFitSlabBase(slab, i * stride, out var surface))
+                    sampleBases[i * stride] = surface;
+            }
+            if (closed)
+                sampleBases[^1] = sampleBases[0];
+
+            for (int span = 0; span < spanCount; span++)
+            {
+                int start = span * stride;
+                int end = start + stride;
+                var slab = knotSlabs[span];
+                bool followsSlab = slab != null && slab == knotSlabs[(span + 1) % knots.Count];
+                for (int i = start + 1; i < end; i++)
+                {
+                    float blend = Mathf.SmoothStep(0f, 1f, (i - start) / (float)stride);
+                    Vector3 rim = samples[i].m_Pos;
+                    sampleBases[i] = InterpolateSurfaceBase(sampleBases[start], sampleBases[end],
+                        rim, rim, blend, floorHeight);
+                    if (followsSlab && TryFitSlabBase(slab, i, out var surface))
+                        sampleBases[i] = surface;
+                }
+            }
+            knotSlabs.Clear();
+
+            bool TryFitSlabBase(SlabBrush slab, int index, out Plane surface)
+            {
+                Vector3 rim = samples[index].m_Pos;
+                if (!TryGetSlabSurface(slab, roomFromCanvas, rim, align, out surface))
+                {
+                    // The rim can bow beyond the slab even though the riding toe is still on it.
+                    Vector3 toe = ridingToe(index, sampleBases[index]);
+                    if (!TryGetSlabSurface(slab, roomFromCanvas, toe, align, out surface))
+                        return false;
+                }
+
+                // As height changes the toe moves. Use the slab at the seam when it is on top,
+                // and fall back to the support below the rim when the toe is beyond the edge.
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    Vector3 toe = ridingToe(index, surface);
+                    if (!TryGetSlabSurface(slab, roomFromCanvas, toe, align, out var atToe))
+                        break;
+                    surface = atToe;
+                }
+                return true;
+            }
+        }
+
+        internal static Stroke BuildPiece(Stroke source, PointerManager.ControlPoint[] path, bool closed,
+            Plane[] surfaceBases = null)
         {
             // Fit the edited hull to the baked samples. Retain the sampled shape at cut time
             // and reconstruct editable controls on the usual saved spline stride.
@@ -91,6 +302,8 @@ namespace TiltBrush
                 closed ? 3 : 1, SplineCurve.MaxKnots - (closed ? 0 : 1));
             var controls = new TrTransform[segments + (closed ? 0 : 1)];
             var samples = new PointerManager.ControlPoint[segments * stride + 1];
+            var bases = surfaceBases?.Length == path.Length ? new Plane[samples.Length] : null;
+            float floor = bases != null ? ConstructionFloor(source) : 0f;
             bool variableDeck = (source.m_Flags & SketchMemoryScript.StrokeFlags.TransitionVariableDeck) != 0;
             for (int i = 0; i < samples.Length; ++i)
             {
@@ -103,6 +316,9 @@ namespace TiltBrush
                 point.m_Orient = Quaternion.Slerp(path[lo].m_Orient, path[hi].m_Orient, t);
                 point.m_Pressure = Mathf.Lerp(path[lo].m_Pressure, path[hi].m_Pressure, t);
                 samples[i] = point;
+                if (bases != null)
+                    bases[i] = InterpolateSurfaceBase(surfaceBases[lo], surfaceBases[hi],
+                        path[lo].m_Pos, path[hi].m_Pos, t, floor);
                 if (i % stride != 0 || i / stride >= controls.Length)
                     continue;
                 controls[i / stride] = TrTransform.TRS(point.m_Pos, point.m_Orient,
@@ -110,9 +326,17 @@ namespace TiltBrush
                         TransitionBrush.DefaultDeckDepthInches : 1f);
             }
 
+            var construction = source.m_Construction;
+            construction.SampleSurfaceBases = bases;
+            // The new controls are fitted from a different set of stations.
+            construction.KnotSurfaceBases = null;
+            if (bases != null)
+                construction.SurfaceBase = default;
+
             return new Stroke(source)
             {
                 m_Type = Stroke.Type.NotCreated,
+                m_Construction = construction,
                 m_IntendedCanvas = source.Canvas,
                 m_ControlPoints = samples,
                 m_ControlPointsToDrop = new bool[samples.Length],
