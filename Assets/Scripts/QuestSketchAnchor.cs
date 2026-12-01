@@ -13,18 +13,40 @@ namespace TiltBrush
 {
     internal static class QuestSketchAnchor
     {
+        internal const string RoomOriginPreference = "QuestRoomCalibrationAnchor";
+        private const double kTrackingReadyTimeout = 5.0;
+
         private static Guid? s_Id;
         private static bool s_Localized;
         private static Task<Guid?> s_Saving;
         private static CancellationTokenSource s_SaveCancellation;
         private static CancellationTokenSource s_LocateCancellation;
+
+        private static Guid? s_RoomId;
+        private static bool s_RoomLocalized;
+        private static TrTransform? s_RoomPoseToSave;
+        private static Task<Guid?> s_RoomSaving;
+        private static CancellationTokenSource s_RoomSaveCancellation;
+        private static CancellationTokenSource s_RoomLocateCancellation;
         private static XRInputSubsystem s_Input;
 
         private static bool Active => App.Instance != null && App.Config?.QuestBoundaryless == true &&
             Application.platform == RuntimePlatform.Android;
 
-        internal static bool IsLocating => s_LocateCancellation != null;
-        internal static Guid? CurrentId => s_Id;
+        internal static bool IsLocating => s_Id.HasValue ? s_LocateCancellation != null :
+            s_RoomLocateCancellation != null;
+        internal static Guid? CurrentId => s_Id ?? (s_RoomLocalized ? s_RoomId : null);
+
+        internal static Guid? ReadRoomOrigin() =>
+            Guid.TryParse(PlayerPrefs.GetString(RoomOriginPreference), out var id) && id != Guid.Empty ? id : null;
+
+        internal static void StoreRoomOrigin(Guid id)
+        {
+            if (id == Guid.Empty)
+                return;
+            PlayerPrefs.SetString(RoomOriginPreference, id.ToString("D"));
+            PlayerPrefs.Save();
+        }
 
         internal static void Initialize()
         {
@@ -34,6 +56,9 @@ namespace TiltBrush
             s_Input = XRGeneralSettings.Instance?.Manager?.activeLoader?.GetLoadedSubsystem<XRInputSubsystem>();
             if (s_Input != null)
                 s_Input.trackingOriginUpdated += OnTrackingOriginUpdated;
+
+            s_RoomId = ReadRoomOrigin();
+            LocateRoomOrigin();
         }
 
         internal static void Shutdown()
@@ -41,91 +66,151 @@ namespace TiltBrush
             if (s_Input != null)
                 s_Input.trackingOriginUpdated -= OnTrackingOriginUpdated;
             s_Input = null;
-            ResetAnchor();
+            ResetSketchAnchor();
+            Cancel(ref s_RoomLocateCancellation);
+            Cancel(ref s_RoomSaveCancellation);
+            s_RoomId = null;
+            s_RoomLocalized = false;
+            s_RoomPoseToSave = null;
+            s_RoomSaving = null;
         }
 
         internal static void Clear()
         {
-            ResetAnchor();
+            ResetSketchAnchor();
             if (Active)
+            {
                 SketchControlsScript.m_Instance?.ResetSketchCalibrationAnchor();
+                LocateRoomOrigin();
+            }
         }
 
-        private static void ResetAnchor()
+        private static void ResetSketchAnchor()
         {
             s_Id = null;
             s_Localized = false;
-            s_SaveCancellation?.Cancel();
-            s_SaveCancellation = null;
+            Cancel(ref s_SaveCancellation);
             s_Saving = null;
-            CancelLocate();
+            Cancel(ref s_LocateCancellation);
         }
 
-        private static void CancelLocate()
+        private static void Cancel(ref CancellationTokenSource pending)
         {
-            s_LocateCancellation?.Cancel();
-            s_LocateCancellation = null;
+            var cancellation = pending;
+            pending = null;
+            cancellation?.Cancel();
         }
 
-        internal static void StartManualCalibration() => CancelLocate();
+        internal static void StartManualCalibration()
+        {
+            Cancel(ref s_LocateCancellation);
+            Cancel(ref s_RoomLocateCancellation);
+            if (s_RoomPoseToSave.HasValue)
+                Cancel(ref s_RoomSaveCancellation);
+        }
 
         internal static bool FinishManualCalibration(bool poseChanged)
         {
-            // Confirming manual alignment replaces a saved anchor that could not be located here.
-            if (!poseChanged && (!s_Id.HasValue || s_Localized))
+            bool alreadyAligned = Active
+                ? (s_Id.HasValue ? s_Localized && s_RoomId.HasValue : s_RoomLocalized)
+                : !s_Id.HasValue || s_Localized;
+            if (!poseChanged && alreadyAligned)
+            {
+                LocateRoomOrigin();
                 return false;
+            }
 
-            ResetAnchor();
+            ResetSketchAnchor();
+            if (Active)
+            {
+                Cancel(ref s_RoomLocateCancellation);
+                Cancel(ref s_RoomSaveCancellation);
+                s_RoomLocalized = false;
+                s_RoomPoseToSave = App.Scene.Pose;
+                SaveRoomOriginAsync().AsAsyncVoid();
+            }
             return true;
         }
 
         internal static Task<Guid?> SaveAsync(CancellationToken token = default)
         {
-            // Preserve a loaded ID even if the physical location is currently unavailable.
-            if (s_Id.HasValue || !Active || !QuestSpatialAnchors.IsAvailable || !TryGetTrackingToRoom(out var tracking) ||
-                SketchControlsScript.m_Instance?.IsWorldCalibrationLocked != true)
-                return Task.FromResult(s_Id);
+            // Preserve a sketch's explicit ID even when it cannot be located in this room.
+            if (CurrentId.HasValue || !Active || SketchControlsScript.m_Instance?.IsWorldCalibrationLocked != true)
+                return Task.FromResult(CurrentId);
+
+            if (s_RoomPoseToSave.HasValue)
+                return SaveRoomOriginAsync();
 
             if (s_Saving?.IsCompleted == false)
                 return s_Saving;
 
-            var pose = ToTrackingPose(tracking, App.Scene.Pose);
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, Application.exitCancellationToken);
             s_SaveCancellation = cancellation;
-            s_Saving = SaveAtPoseAsync(pose, cancellation);
+            s_Saving = SaveAtPoseAsync(App.Scene.Pose, roomOrigin: false, cancellation);
             return s_Saving;
         }
 
-        private static async Task<Guid?> SaveAtPoseAsync(Pose pose, CancellationTokenSource cancellation)
+        private static Task<Guid?> SaveRoomOriginAsync()
         {
+            if (s_RoomSaveCancellation != null)
+                return s_RoomSaving;
+
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Application.exitCancellationToken);
+            s_RoomSaveCancellation = cancellation;
+            s_RoomSaving = SaveAtPoseAsync(s_RoomPoseToSave.Value, roomOrigin: true, cancellation);
+            return s_RoomSaving;
+        }
+
+        private static async Task<Guid?> SaveAtPoseAsync(TrTransform roomPose, bool roomOrigin,
+            CancellationTokenSource cancellation)
+        {
+            bool IsCurrentSave() => (roomOrigin ? s_RoomSaveCancellation : s_SaveCancellation) == cancellation;
             try
             {
-                Guid? saved = await QuestSpatialAnchors.SaveAsync(pose, cancellation.Token);
-                if (cancellation.IsCancellationRequested || s_SaveCancellation != cancellation)
+                Transform tracking = await WaitForTrackingAsync(cancellation.Token);
+                Guid? saved = tracking == null ? null :
+                    await QuestSpatialAnchors.SaveAsync(ToTrackingPose(tracking, roomPose), cancellation.Token);
+                if (cancellation.IsCancellationRequested || !IsCurrentSave())
                     return null;
 
                 if (saved is Guid id && id != Guid.Empty)
                 {
-                    s_Id = id;
-                    s_Localized = true;
+                    if (roomOrigin)
+                    {
+                        StoreRoomOrigin(id);
+                        s_RoomId = id;
+                        s_RoomLocalized = true;
+                        s_RoomPoseToSave = null;
+                        Report("Room origin saved.");
+                    }
+                    else
+                    {
+                        s_Id = id;
+                        s_Localized = true;
+                    }
                     return id;
                 }
-                Report("Physical anchor could not be saved. Save again to retry.");
+                ReportSaveFailure(roomOrigin);
             }
             catch (OperationCanceledException)
             {
-                // The current sketch changed before the anchor finished saving.
+                // A newer calibration, sketch load or tracking-space change superseded the save.
             }
             catch (Exception error)
             {
                 Debug.LogWarning($"[Sketch anchor] Save failed: {error}");
-                if (s_SaveCancellation == cancellation)
-                    Report("Physical anchor could not be saved. Save again to retry.");
+                if (IsCurrentSave())
+                    ReportSaveFailure(roomOrigin);
             }
             finally
             {
-                if (s_SaveCancellation == cancellation)
-                    s_SaveCancellation = null;
+                if (IsCurrentSave())
+                {
+                    if (roomOrigin)
+                        s_RoomSaveCancellation = null;
+                    else
+                        s_SaveCancellation = null;
+                }
                 cancellation.Dispose();
             }
             return null;
@@ -133,46 +218,71 @@ namespace TiltBrush
 
         internal static Task RestoreAsync(Guid? anchorId, CancellationToken token = default)
         {
-            ResetAnchor();
+            ResetSketchAnchor();
             s_Id = anchorId == Guid.Empty ? null : anchorId;
-            return LocateAsync(token);
+            if (!Active)
+                return Task.CompletedTask;
+            if (s_Id is Guid id)
+                return LocateAsync(id, roomOrigin: false, token);
+            SketchControlsScript.m_Instance?.ResetSketchCalibrationAnchor();
+            LocateRoomOrigin();
+            return Task.CompletedTask;
         }
 
-        private static Task LocateAsync(CancellationToken token = default)
+        private static void LocateRoomOrigin()
         {
-            if (!Active || !s_Id.HasValue)
-                return Task.CompletedTask;
-            if (!QuestSpatialAnchors.IsAvailable)
-            {
-                Report("Physical anchor unavailable. Use Calibrate to align this sketch.");
-                return Task.CompletedTask;
-            }
+            if (Active && s_RoomId is Guid id && !s_RoomLocalized &&
+                !s_RoomPoseToSave.HasValue && s_RoomLocateCancellation == null)
+                LocateAsync(id, roomOrigin: true).AsAsyncVoid();
+        }
 
-            CancelLocate();
-            s_Localized = false;
+        private static Task LocateAsync(Guid id, bool roomOrigin, CancellationToken token = default)
+        {
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, Application.exitCancellationToken);
-            s_LocateCancellation = cancellation;
-            return LocateAndApplyAsync(s_Id.Value, cancellation);
+            if (roomOrigin)
+            {
+                Cancel(ref s_RoomLocateCancellation);
+                s_RoomLocateCancellation = cancellation;
+            }
+            else
+            {
+                Cancel(ref s_LocateCancellation);
+                s_LocateCancellation = cancellation;
+                s_Localized = false;
+            }
+            return LocateAndApplyAsync(id, roomOrigin, cancellation);
         }
 
-        private static async Task LocateAndApplyAsync(Guid id, CancellationTokenSource cancellation)
+        private static async Task LocateAndApplyAsync(Guid id, bool roomOrigin, CancellationTokenSource cancellation)
         {
+            bool IsCurrentLocate() => (roomOrigin ? s_RoomLocateCancellation : s_LocateCancellation) == cancellation;
             try
             {
-                // Let Unity switch reference spaces before locating in the new coordinate frame.
+                // Let Unity switch reference spaces before resolving tracking-space coordinates.
                 await Awaitable.NextFrameAsync(cancellation.Token);
-                Pose? pose = await QuestSpatialAnchors.LocateAsync(id, cancellation.Token);
-                if (cancellation.IsCancellationRequested || s_LocateCancellation != cancellation)
+                Transform tracking = await WaitForTrackingAsync(cancellation.Token);
+                Pose? pose = tracking == null ? null : await QuestSpatialAnchors.LocateAsync(id, cancellation.Token);
+                if (cancellation.IsCancellationRequested || !IsCurrentLocate())
                     return;
 
-                if (pose.HasValue && TryGetTrackingToRoom(out var tracking) &&
-                    SketchControlsScript.m_Instance is { } controls &&
-                    controls.ApplySketchCalibrationAnchor(ToRoomPose(tracking, pose.Value)))
+                if (pose.HasValue && TryGetTrackingToRoom(out tracking) &&
+                    SketchControlsScript.m_Instance is { } controls)
                 {
-                    s_Localized = true;
+                    var roomPose = ToRoomPose(tracking, pose.Value);
+                    if (roomOrigin)
+                    {
+                        // Localizing the room preference must not move an explicitly anchored sketch.
+                        s_RoomLocalized = controls.ApplyRoomCalibrationAnchor(roomPose, applyToSketch: !s_Id.HasValue);
+                        if (s_RoomLocalized)
+                            return;
+                    }
+                    else if (controls.ApplySketchCalibrationAnchor(roomPose))
+                    {
+                        s_Localized = true;
+                        return;
+                    }
                 }
-                else
-                    Report("Physical anchor not found. Use Calibrate to align this sketch.");
+                ReportLocateFailure(roomOrigin);
             }
             catch (OperationCanceledException)
             {
@@ -181,22 +291,59 @@ namespace TiltBrush
             catch (Exception error)
             {
                 Debug.LogWarning($"[Sketch anchor] Locate failed: {error}");
-                if (s_LocateCancellation == cancellation)
-                    Report("Physical anchor not found. Use Calibrate to align this sketch.");
+                if (IsCurrentLocate())
+                    ReportLocateFailure(roomOrigin);
             }
             finally
             {
-                if (s_LocateCancellation == cancellation)
-                    s_LocateCancellation = null;
+                if (IsCurrentLocate())
+                {
+                    if (roomOrigin)
+                        s_RoomLocateCancellation = null;
+                    else
+                        s_LocateCancellation = null;
+                }
                 cancellation.Dispose();
             }
         }
 
+        private static async Task<Transform> WaitForTrackingAsync(CancellationToken token)
+        {
+            double deadline = Time.realtimeSinceStartupAsDouble + kTrackingReadyTimeout;
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                if (QuestSpatialAnchors.IsReadyForAnchorRequest && TryGetTrackingToRoom(out var tracking))
+                    return tracking;
+                await Awaitable.NextFrameAsync(token);
+            } while (Time.realtimeSinceStartupAsDouble < deadline);
+            return null;
+        }
+
         private static void OnTrackingOriginUpdated(XRInputSubsystem subsystem)
         {
-            s_SaveCancellation?.Cancel();
-            if (s_Id.HasValue && SketchControlsScript.m_Instance?.GridCalibrationActive == false)
-                LocateAsync().AsAsyncVoid();
+            Cancel(ref s_SaveCancellation);
+            s_Saving = null;
+            Cancel(ref s_RoomSaveCancellation);
+            Cancel(ref s_RoomLocateCancellation);
+            s_RoomLocalized = false;
+            if (SketchControlsScript.m_Instance is not { GridCalibrationActive: false })
+                return;
+            LocateRoomOrigin();
+            if (s_Id is Guid id)
+                LocateAsync(id, roomOrigin: false).AsAsyncVoid();
+        }
+
+        private static void ReportSaveFailure(bool roomOrigin) =>
+            Report(roomOrigin ? "Room origin could not be saved. Use Calibrate to retry." :
+                "Physical anchor could not be saved. Save again to retry.");
+
+        private static void ReportLocateFailure(bool roomOrigin)
+        {
+            if (!roomOrigin)
+                Report("Physical anchor not found. Use Calibrate to align this sketch.");
+            else if (!s_Id.HasValue)
+                Report("Saved room origin not found. Use Calibrate to align this room.");
         }
 
         private static bool TryGetTrackingToRoom(out Transform tracking)

@@ -98,7 +98,7 @@ namespace TiltBrush
             return true;
         }
 
-        private bool TryRideOnLedge(RaycastHit support, Vector3 velocity, float dt)
+        private bool TryRideOnObstacle(RaycastHit support, Vector3 velocity, float dt)
         {
             if (m_GrindCooldown > 0f || m_AirTime > 0f || m_OllieTime > 0f || m_KickTurnTime > 0f ||
                 m_OllieCharge > 0f || support.normal.y < 0.64f || Vector3.Dot(velocity, support.normal) > 0.35f * RideMeter)
@@ -106,30 +106,32 @@ namespace TiltBrush
 
             float meter = RideMeter;
             Vector3 travel = Vector3.ProjectOnPlane(velocity, support.normal);
-            if (travel.sqrMagnitude < 0.50f * 0.50f * meter * meter)
+            if (travel.sqrMagnitude < kRailGrindMinAlongSpeed * kRailGrindMinAlongSpeed * meter * meter)
                 return false;
             Vector3 board = m_Body.position - support.normal * GrindHeight;
             Vector3 leadingTruck = board + travel.normalized * (kTruckAxleOffset * meter) +
                 travel * Mathf.Min(dt, 0.024f);
             CopingRail closest = null;
             float closestDistance = 0f;
-            float best = 0.18f * 0.18f * meter * meter;
+            float ledgeReachSquared = Mathf.Pow(0.18f * meter, 2f);
+            float best = Mathf.Pow(kRailGrindReach * meter, 2f);
             foreach (var rail in m_CopingRails)
             {
-                if (!rail.IsObstacle || !rail.HasDeck || rail.Surface != support.collider ||
+                if (!rail.IsObstacle ||
+                    (!rail.IsStandaloneRail && (!rail.HasDeck || rail.Surface != support.collider)) ||
                     rail.Bounds.SqrDistance(leadingTruck) >= best)
                     continue;
 
                 float sample = rail.NearestDistance(leadingTruck);
                 Vector3 point = rail.Sample(sample, out var tangent);
                 Vector3 truckOffset = leadingTruck - point;
-                if (truckOffset.sqrMagnitude >= best ||
-                    !CanRollOnLedge(truckOffset, point - board, travel, tangent, meter))
+                if (truckOffset.sqrMagnitude >= best || !rail.IsStandaloneRail && truckOffset.sqrMagnitude >= ledgeReachSquared ||
+                    !CanRollOnLedge(truckOffset, point - board, travel, tangent, meter, rail.IsStandaloneRail))
                     continue;
 
                 float boardSample = rail.NearestDistance(board);
                 if (!rail.Closed && !HasGrindRailAhead(boardSample, rail.Length,
-                        Vector3.Dot(travel, tangent), 0.23f * meter))
+                        Vector3.Dot(travel, tangent), (rail.IsStandaloneRail ? 0.12f : 0.23f) * meter))
                     continue;
 
                 closest = rail;
@@ -146,16 +148,19 @@ namespace TiltBrush
         }
 
         internal static bool CanRollOnLedge(Vector3 truckOffset, Vector3 boardToEdge, Vector3 travel,
-            Vector3 tangent, float meter)
+            Vector3 tangent, float meter, bool standaloneRail = false)
         {
             Vector3 planarTravel = Vector3.ProjectOnPlane(travel, Vector3.up);
             Vector3 along = Vector3.ProjectOnPlane(tangent, Vector3.up).normalized;
             Vector3 towardEdge = Vector3.ProjectOnPlane(Vector3.ProjectOnPlane(boardToEdge, Vector3.up), along).normalized;
-            return Mathf.Abs(truckOffset.y) <= 0.095f * meter &&
-                Vector3.ProjectOnPlane(truckOffset, Vector3.up).sqrMagnitude <= 0.15f * 0.15f * meter * meter &&
-                Mathf.Abs(Vector3.Dot(travel, tangent)) >= 0.50f * meter &&
-                IsShallowCopingApproach(planarTravel, along) &&
-                Vector3.Dot(planarTravel, towardEdge) >= -0.12f * meter;
+            float lateralReach = (standaloneRail ? 0.18f : 0.15f) * meter;
+            bool canApproach = standaloneRail ? CanApproachRail(travel, tangent, meter) :
+                Mathf.Abs(Vector3.Dot(travel, tangent)) >= 0.50f * meter && IsShallowCopingApproach(planarTravel, along);
+            float minHeight = (standaloneRail ? kRailGrindLowestTruck : -0.095f) * meter;
+            float maxHeight = (standaloneRail ? 0.12f : 0.095f) * meter;
+            return truckOffset.y >= minHeight && truckOffset.y <= maxHeight &&
+                Vector3.ProjectOnPlane(truckOffset, Vector3.up).sqrMagnitude <= lateralReach * lateralReach &&
+                canApproach && Vector3.Dot(planarTravel, towardEdge) >= -0.12f * meter;
         }
 
         private bool TryRideOntoDeck(Vector3 velocity, float dt)

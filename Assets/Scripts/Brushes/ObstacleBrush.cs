@@ -19,11 +19,13 @@ namespace TiltBrush
         private static readonly Vector4 Steel = new(0f, 0f, 1f, 0f);
         private readonly List<Knot> m_Stations = new();
         private readonly List<float> m_Distances = new();
+        private readonly List<Plane> m_StationSurfaceBases = new();
         private Shape m_Shape;
 
         internal int PreviewWidthHalfInches { private get; set; }
         internal bool? PreviewClosed { private get; set; }
         internal ConstructionStrokeSettings? PreviewConstruction { private get; set; }
+        internal IReadOnlyList<PointerManager.ControlPoint> PreviewSourcePoints { private get; set; }
 
         public ObstacleBrush() : base(bCanBatch: true, upperBoundVertsPerKnot: 0,
             bDoubleSided: false, bSmoothPositions: false) { }
@@ -75,7 +77,8 @@ namespace TiltBrush
             m_geometry.NumVerts = 0;
             m_geometry.m_Tris.SetCount(0);
             bool closed = PreviewClosed ?? (m_StrokeData != null && SplineCurve.IsClosed(m_StrokeData));
-            if (m_PreviewMode || !CollectStations(ref closed))
+            var construction = PreviewConstruction ?? m_StrokeData?.m_Construction ?? default;
+            if (m_PreviewMode || !CollectStations(ref closed, construction.SampleSurfaceBases))
                 return;
 
             float inch = Inch * POINTER_TO_LOCAL;
@@ -85,7 +88,6 @@ namespace TiltBrush
                 return;
 
             float floor = App.Instance != null ? App.Scene.ConstructionBaseFor(m_StrokeData) : 0f;
-            var construction = PreviewConstruction ?? m_StrokeData?.m_Construction ?? default;
             if (m_Shape == Shape.Rail)
             {
                 float radius = Mathf.Clamp(construction.RailRadiusHalfInches == 0 ? 2 :
@@ -122,7 +124,7 @@ namespace TiltBrush
             }
         }
 
-        private void AddStation(Knot knot)
+        private void AddStation(Knot knot, Plane surface)
         {
             float distance = 0f;
             if (m_Stations.Count > 0)
@@ -134,22 +136,41 @@ namespace TiltBrush
             }
             m_Stations.Add(knot);
             m_Distances.Add(distance);
+            m_StationSurfaceBases.Add(surface);
         }
 
-        private bool CollectStations(ref bool closed)
+        private bool CollectStations(ref bool closed, Plane[] sampleSurfaces)
         {
             m_Stations.Clear();
             m_Distances.Clear();
+            m_StationSurfaceBases.Clear();
+            var source = PreviewSourcePoints ?? m_StrokeData?.m_ControlPoints;
+            bool hasSurfaces = m_Shape == Shape.Rail && sampleSurfaces != null && sampleSurfaces.Length == source?.Count;
             int last = m_knots.Count - 1;
             int stride = Mathf.Max(1, Mathf.CeilToInt(last / (MaxStations - 2f)));
-            for (int i = 0; i < last; i += stride)
-                AddStation(m_knots[i]);
-            if (last >= 0)
-                AddStation(m_knots[last]);
+            int sourceIndex = 0;
+            for (int i = 0; i <= last; i += stride)
+                AddStation(m_knots[i], SurfaceFor(m_knots[i]));
+            if (last > 0 && last % stride != 0)
+                AddStation(m_knots[last], SurfaceFor(m_knots[last]));
             closed = closed && m_Stations.Count >= 3;
             if (closed)
-                AddStation(m_Stations[0]);
+                AddStation(m_Stations[0], m_StationSurfaceBases[0]);
             return m_Stations.Count >= 2;
+
+            Plane SurfaceFor(Knot knot)
+            {
+                if (!hasSurfaces)
+                    return default;
+                // Preview and playback can have different numbers of duplicate or skipped knots.
+                int matched = sourceIndex;
+                while (matched < source.Count && !source[matched].m_Pos.Equals(knot.point.m_Pos))
+                    matched++;
+                if (matched == source.Count)
+                    return default;
+                sourceIndex = matched;
+                return sampleSurfaces[sourceIndex];
+            }
         }
 
         private Vector3 PathDirection(int station, bool closed)
@@ -388,18 +409,37 @@ namespace TiltBrush
                 Vector3 fromBottom = m_Stations[next - 1].point.m_Pos - fromUp * (2f * radius);
                 Vector3 toBottom = station.point.m_Pos - toUp * (2f * radius);
                 Vector3 tubeBottom = Vector3.Lerp(fromBottom, toBottom, t);
-                Vector3 foot = new(tubeBottom.x, floor, tubeBottom.z);
-                Vector3 postBase = foot + Vector3.up * (0.7f * inch);
+                Plane surface = RailFootSurface(m_StationSurfaceBases[next - 1], m_StationSurfaceBases[next],
+                    tubeBottom, t, floor);
+                Vector3 foot = tubeBottom - Vector3.up * (surface.GetDistanceToPoint(tubeBottom) / surface.normal.y);
+                Vector3 plateUp = surface.normal;
+                Vector3 plateForward = Vector3.ProjectOnPlane(forward, plateUp).normalized;
+                Vector3 plateSide = Vector3.Cross(plateUp, plateForward);
+                Vector3 postBase = foot + plateUp * (0.7f * inch);
                 if (tubeBottom.y <= postBase.y)
                     continue;
-                RailPost(postBase, tubeBottom, side, forward, Vector3.Slerp(fromUp, toUp, t), inch, radius, station.color);
-                Box(foot + Vector3.up * (0.35f * inch), side * (width * 0.5f), forward * (1.5f * inch),
-                    Vector3.up * (0.35f * inch), station.color);
+                RailPost(postBase, tubeBottom, plateSide, plateForward, side, forward,
+                    Vector3.Slerp(fromUp, toUp, t), inch, radius, station.color);
+                Vector3 halfThickness = plateUp * (0.35f * inch);
+                Box(foot + halfThickness, plateSide * (width * 0.5f), plateForward * (1.5f * inch),
+                    halfThickness, station.color);
             }
         }
 
-        private void RailPost(Vector3 bottom, Vector3 top, Vector3 x, Vector3 z, Vector3 tubeUp, float inch,
-            float radius, Color32 color)
+        private static Plane RailFootSurface(Plane from, Plane to, Vector3 tubeBottom, float t, float floor)
+        {
+            bool fromSupported = from.normal.y >= 0.1f;
+            bool toSupported = to.normal.y >= 0.1f;
+            if (fromSupported && toSupported)
+                return RampSplineTopology.InterpolateSurfaceBase(from, to, tubeBottom, tubeBottom, t, floor);
+
+            // A post at a slab edge uses the nearer station's support instead of hanging halfway between them.
+            var nearest = t < 0.5f ? from : to;
+            return nearest.normal.y >= 0.1f ? nearest : new Plane(Vector3.up, -floor);
+        }
+
+        private void RailPost(Vector3 bottom, Vector3 top, Vector3 baseX, Vector3 baseZ, Vector3 x, Vector3 z,
+            Vector3 tubeUp, float inch, float radius, Color32 color)
         {
             // The foot plate caps the wide end and the narrow saddle ends at the tube's underside.
             const int sides = 12;
@@ -416,10 +456,14 @@ namespace TiltBrush
             {
                 float a = i * (2f * Mathf.PI / sides);
                 float b = (i + 1) * (2f * Mathf.PI / sides);
-                Vector3 da = x * Mathf.Cos(a) + z * Mathf.Sin(a);
-                Vector3 db = x * Mathf.Cos(b) + z * Mathf.Sin(b);
-                Quad(bottom + db * (1.1f * inch), bottom + da * (1.1f * inch),
-                    Saddle(da), Saddle(db), Steel, color, na: db, nb: da, nc: da, nd: db);
+                var ra = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                var rb = new Vector2(Mathf.Cos(b), Mathf.Sin(b));
+                Vector3 da = x * ra.x + z * ra.y;
+                Vector3 db = x * rb.x + z * rb.y;
+                Vector3 ba = baseX * ra.x + baseZ * ra.y;
+                Vector3 bb = baseX * rb.x + baseZ * rb.y;
+                Quad(bottom + bb * (1.1f * inch), bottom + ba * (1.1f * inch),
+                    Saddle(da), Saddle(db), Steel, color, na: bb, nb: ba, nc: da, nd: db);
             }
         }
 

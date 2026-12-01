@@ -716,7 +716,7 @@ namespace TiltBrush
             UpdatePump(onTransition, hit.normal, velocity, activeInput, dt);
             if (m_AirTime <= 0f && m_KickTurnTime <= 0f)
                 UpdateTileRoll(grounded, hit, velocity, dt);
-            if ((grounded && TryRideOnLedge(hit, velocity, dt)) ||
+            if ((grounded && TryRideOnObstacle(hit, velocity, dt)) ||
                 UpdateDeckCoping(onDeck, hit.collider, velocity, dt) || UpdateRampTricks(grounded, hit, velocity, dt))
             {
                 m_RollingSpeed = 0f;

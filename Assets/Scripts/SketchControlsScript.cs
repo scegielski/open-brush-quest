@@ -813,30 +813,58 @@ namespace TiltBrush
             }
             else
             {
-                TrTransform previous = m_GridCalibrationPose;
-                m_GridCalibrationPose = CalibratedPose(App.Scene.Pose);
-                App.Scene.Pose = m_GridCalibrationPose;
-                if (App.Config.QuestBoundaryless)
-                {
-                    if (QuestSketchAnchor.FinishManualCalibration(CalibrationMoved(previous, m_GridCalibrationPose)))
-                    {
-                        m_UnanchoredCalibrationPose = m_GridCalibrationPose;
-                        SketchMemoryScript.m_Instance?.MarkUnrecordedChange();
-                        SaveLoadScript.m_Instance?.SketchChanged();
-                    }
-                }
-                else
-                {
-                    var position = m_GridCalibrationPose.translation;
-                    PlayerPrefs.SetFloat(kCalibrationPreference + "X", position.x);
-                    PlayerPrefs.SetFloat(kCalibrationPreference + "Y", position.y);
-                    PlayerPrefs.SetFloat(kCalibrationPreference + "Z", position.z);
-                    PlayerPrefs.SetFloat(kCalibrationPreference + "Yaw", m_GridCalibrationPose.rotation.eulerAngles.y);
-                    PlayerPrefs.Save();
-                }
+                CommitGridCalibration();
             }
             EatGrabInput();
             EatGazeObjectInput();
+        }
+
+        internal void ResetGridOriginToController()
+        {
+            if (!CanCalibrateGrid || !InputManager.Brush.IsTrackedObjectValid)
+                return;
+
+            QuestSketchAnchor.StartManualCalibration();
+            var pose = App.Scene.Pose;
+            pose.translation = InputManager.m_Instance.GetBrushControllerAttachPoint().position;
+            App.Scene.Pose = pose;
+            if (GridCalibrationActive)
+                SetGridCalibration(false);
+            else
+            {
+                CommitGridCalibration();
+                EatGrabInput();
+                EatGazeObjectInput();
+            }
+        }
+
+        private void CommitGridCalibration()
+        {
+            TrTransform previous = m_GridCalibrationPose;
+            m_GridCalibrationPose = CalibratedPose(App.Scene.Pose);
+            App.Scene.Pose = m_GridCalibrationPose;
+            if (App.Config.QuestBoundaryless)
+            {
+                if (QuestSketchAnchor.FinishManualCalibration(CalibrationMoved(previous, m_GridCalibrationPose)))
+                {
+                    m_UnanchoredCalibrationPose = m_GridCalibrationPose;
+                    if (SketchMemoryScript.m_Instance is { } memory)
+                    {
+                        memory.InitialSketchTransform = m_GridCalibrationPose;
+                        memory.MarkUnrecordedChange();
+                    }
+                    SaveLoadScript.m_Instance?.SketchChanged();
+                }
+            }
+            else
+            {
+                var position = m_GridCalibrationPose.translation;
+                PlayerPrefs.SetFloat(kCalibrationPreference + "X", position.x);
+                PlayerPrefs.SetFloat(kCalibrationPreference + "Y", position.y);
+                PlayerPrefs.SetFloat(kCalibrationPreference + "Z", position.z);
+                PlayerPrefs.SetFloat(kCalibrationPreference + "Yaw", m_GridCalibrationPose.rotation.eulerAngles.y);
+                PlayerPrefs.Save();
+            }
         }
 
         internal void SetBuildPlanePlacement(bool active)
@@ -869,11 +897,24 @@ namespace TiltBrush
             return true;
         }
 
+        internal bool ApplyRoomCalibrationAnchor(Pose roomPose, bool applyToSketch)
+        {
+            if (!IsWorldCalibrationLocked || GridCalibrationActive)
+                return false;
+
+            m_UnanchoredCalibrationPose = CalibratedPose(TrTransform.TR(roomPose.position, roomPose.rotation));
+            return !applyToSketch || ApplySketchCalibrationAnchor(roomPose);
+        }
+
         internal void ResetSketchCalibrationAnchor()
         {
             m_GridCalibrationPose = m_UnanchoredCalibrationPose;
             if (IsWorldCalibrationLocked && !GridCalibrationActive)
+            {
                 App.Scene.Pose = GetRoomResetPose(App.Scene.Pose);
+                if (SketchMemoryScript.m_Instance is { } memory)
+                    memory.InitialSketchTransform = App.Scene.Pose;
+            }
         }
 
         private static bool CalibrationMoved(TrTransform previous, TrTransform current) =>

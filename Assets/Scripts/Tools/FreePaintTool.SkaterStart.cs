@@ -15,6 +15,7 @@ namespace TiltBrush
         private InputManager.ControllerName m_SkaterStartCarryHand;
         private Transform m_SkaterStartCarryController;
         private TrTransform m_SkaterStartCarryOffset;
+        private int m_SkaterStartQuarterTurns;
         private SkaterTool m_SkaterStartAvatar;
         private int m_SkaterStartCharacter;
         private int m_SkaterStartCharacterHeight;
@@ -46,6 +47,11 @@ namespace TiltBrush
                 return true;
 
             SelectSkaterStartBrush();
+            if (!m_brushTrigger && !m_wandTrigger && InputManager.Brush.GetVrInputDown(VrInput.Thumbstick) &&
+                CanPlaceSkaterStart() && StepSkaterStartRotation())
+            {
+                InputManager.m_Instance.TriggerHaptics(InputManager.ControllerName.Brush, 0.055f);
+            }
             if (m_brushTriggerDown && CanPlaceSkaterStart())
             {
                 if (m_SkaterStartCarryController == null)
@@ -53,6 +59,23 @@ namespace TiltBrush
                 else
                     PlaceSkaterStart();
             }
+            return true;
+        }
+
+        internal static TrTransform RotateSkaterStart(TrTransform pose, int quarterTurns)
+        {
+            pose.rotation *= Quaternion.Euler(0f, (quarterTurns & 3) * 90f, 0f);
+            return pose;
+        }
+
+        private bool StepSkaterStartRotation()
+        {
+            if (m_SkaterStartCarryController != null)
+                m_SkaterStartQuarterTurns = (m_SkaterStartQuarterTurns + 1) & 3;
+            else if (App.Scene.SkaterStartPose is TrTransform saved)
+                App.Scene.SetSkaterStartPose(RotateSkaterStart(saved, 1));
+            else
+                return false;
             return true;
         }
 
@@ -87,6 +110,7 @@ namespace TiltBrush
             m_SkaterStartCarryHand = hand;
             m_SkaterStartCarryController = controller;
             m_SkaterStartCarryOffset = TrTransform.TR(controller.position, controller.rotation).inverse * roomPose;
+            m_SkaterStartQuarterTurns = 0;
             m_SkaterStartDropOnGripRelease = dropOnGripRelease;
         }
 
@@ -103,7 +127,7 @@ namespace TiltBrush
             Vector3 contact = FindSkaterStartPosition(probe, roomFromScene);
             Quaternion heading = TransitionBrush.HorizontalOrientation(sceneFromRoom.rotation * roomPose.rotation);
             heading = SnapBrushAngle(heading, roomFromScene.rotation);
-            App.Scene.SetSkaterStartPose(TrTransform.TR(contact, heading));
+            App.Scene.SetSkaterStartPose(RotateSkaterStart(TrTransform.TR(contact, heading), m_SkaterStartQuarterTurns));
             m_SkaterStartCarryController = null;
             m_SkaterStartDropOnGripRelease = false;
             InputManager.m_Instance.TriggerHaptics(InputManager.ControllerName.Brush, 0.055f);
@@ -236,7 +260,7 @@ namespace TiltBrush
             var controller = m_SkaterStartCarryController;
             TrTransform? roomPose = null;
             if (controller != null)
-                roomPose = HeldSkaterStartPose;
+                roomPose = RotateSkaterStart(HeldSkaterStartPose, m_SkaterStartQuarterTurns);
             else if (App.Scene.SkaterStartPose is TrTransform saved)
                 roomPose = App.Scene.Pose * saved;
             if (!roomPose.HasValue)

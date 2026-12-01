@@ -40,6 +40,39 @@ namespace TiltBrush
         }
 
         [Test]
+        public void RoomOriginPreferenceSurvivesSketchChangesAndAnAppRestart()
+        {
+            string key = QuestSketchAnchor.RoomOriginPreference;
+            bool hadPreference = PlayerPrefs.HasKey(key);
+            string previous = PlayerPrefs.GetString(key);
+            var roomId = Guid.NewGuid();
+            var sketchId = Guid.NewGuid();
+            try
+            {
+                PlayerPrefs.SetString(key, "invalid");
+                Assert.That(QuestSketchAnchor.ReadRoomOrigin(), Is.Null);
+                QuestSketchAnchor.StoreRoomOrigin(roomId);
+                QuestSketchAnchor.RestoreAsync(sketchId).GetAwaiter().GetResult();
+                Assert.That(QuestSketchAnchor.CurrentId, Is.EqualTo(sketchId));
+                Assert.That(QuestSketchAnchor.ReadRoomOrigin(), Is.EqualTo(roomId));
+                QuestSketchAnchor.Clear();
+                Assert.That(QuestSketchAnchor.CurrentId, Is.Null);
+                QuestSketchAnchor.StoreRoomOrigin(Guid.Empty);
+                QuestSketchAnchor.Shutdown();
+                Assert.That(QuestSketchAnchor.ReadRoomOrigin(), Is.EqualTo(roomId));
+            }
+            finally
+            {
+                QuestSketchAnchor.Shutdown();
+                if (hadPreference)
+                    PlayerPrefs.SetString(key, previous);
+                else
+                    PlayerPrefs.DeleteKey(key);
+                PlayerPrefs.Save();
+            }
+        }
+
+        [Test]
         public void AnUnlocalizedAnchorIsPreservedUntilTheUserRecalibrates()
         {
             var id = Guid.NewGuid();

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+using System.Linq;
 using OpenBrush.Multiplayer;
 using Unity.Profiling;
 using UnityEngine;
@@ -78,6 +79,8 @@ namespace TiltBrush
         private readonly List<Plane> m_SplineKnotSurfaces = new();
         private Plane[] m_SplineSampleSurfaces;
         private bool m_PlacingTransitionKnot;
+        private bool SplineIsRail => ObstacleBrush.ShapeFor(SplineBrush) == ObstacleBrush.Shape.Rail;
+        private bool SplineUsesSurfaceBases => TransitionBrush.IsTransition(SplineBrush) || SplineIsRail;
         private readonly List<SlabBrush> m_AnchorSlabs = new();
         private readonly List<SlabBrush> m_KnotAnchorSlabs = new();
         private SlabBrush m_GrabbedKnotSlab;
@@ -399,8 +402,8 @@ namespace TiltBrush
             m_DraggedSplineKnot = m_SplineKnots.Count;
             m_SplineTopologyIndex = m_DraggedSplineKnot;
             m_SplineDragOffset = Vector3.zero;
-            AddSplineKnot(cursor, surface: m_PlacingTransitionKnot
-                ? FindTransitionSurfaceBase(m_SplineCanvas, cursor.translation) : default);
+            AddSplineKnot(cursor, surface: SplineUsesSurfaceBases
+                ? FindConstructionSurfaceBase(m_SplineCanvas, cursor.translation) : default);
             m_NextTransitionSurfaceQuery = 0f;
             SampleSpline();
             InputManager.m_Instance.TriggerHaptics(InputManager.ControllerName.Brush, 0.035f);
@@ -666,8 +669,8 @@ namespace TiltBrush
                 StartSplineRotation(cursor.rotation, snapped.rotation);
             }
             snapped.scale = scale;
-            AddSplineKnot(snapped, index, m_PlacingTransitionKnot
-                ? FindTransitionSurfaceBase(m_SplineCanvas, snapped.translation) : default);
+            AddSplineKnot(snapped, index, SplineUsesSurfaceBases
+                ? FindConstructionSurfaceBase(m_SplineCanvas, snapped.translation) : default);
             m_NextTransitionSurfaceQuery = 0f;
             m_HoveredSplineKnot = index;
             SampleSpline();
@@ -854,7 +857,7 @@ namespace TiltBrush
 
             bool placing = m_SplineTopologyIndex >= 0;
             bool stabilizeMove = m_SplineInsertDrag || m_SplineRayDragDepth.HasValue ||
-                !placing && (m_EditingTransitionSpline || SplineTracksTransitionHeading);
+                !placing && (m_EditingTransitionSpline || SplineTracksTransitionHeading || SplineIsRail);
             float moveThreshold = 0.001f * App.METERS_TO_UNITS / m_SplineCanvas.Pose.scale;
             float moveThresholdSquared = moveThreshold * moveThreshold;
             if (stabilizeMove && !m_SplineMoveStarted &&
@@ -891,7 +894,8 @@ namespace TiltBrush
             }
             var previous = m_SplineKnotSurfaces[index];
             var surface = previous;
-            if (m_PlacingTransitionKnot)
+            if (m_PlacingTransitionKnot || SplineIsRail && (placing || moved != knot.translation) &&
+                SnapSettingsPanel.AnchorToGeometry)
                 surface = PreviewPlacementSurface(m_SplineCanvas, moved);
             else if (moved != knot.translation && m_GrabbedKnotSlab != null)
                 RampSplineTopology.TryGetSlabSurface(m_GrabbedKnotSlab, m_SplineCanvas.Pose, moved,
@@ -1019,7 +1023,9 @@ namespace TiltBrush
 
         private Vector3 SnapSplinePointToSlab(Vector3 canvasPoint)
         {
-            if (!SnapSettingsPanel.SnapToSlab || m_SplineMemory == null)
+            bool snapToSlab = SnapSettingsPanel.SnapToSlab;
+            bool anchorToGeometry = SnapSettingsPanel.AnchorToGeometry;
+            if (m_SplineMemory == null || !snapToSlab && (!anchorToGeometry || !SplineIsRail))
                 return canvasPoint;
 
             int frame = Time.frameCount;
@@ -1027,6 +1033,23 @@ namespace TiltBrush
                 return m_SlabPointSnapResult;
 
             var canvasToWorld = m_SplineCanvas.Pose;
+            if (SplineIsRail)
+            {
+                CollectAnchorSlabs();
+                Ray? placementRay = null;
+                if (anchorToGeometry && m_SplineAction == SplineAction.Draw && m_EditableSpline == null)
+                {
+                    var controller = InputManager.m_Instance.GetBrushControllerAttachPoint();
+                    placementRay = new Ray(controller.position, controller.forward);
+                }
+                m_SlabPointSnapResult = RampSplineTopology.SnapRailPlacement(canvasPoint, canvasToWorld,
+                    m_AnchorSlabs, snapToSlab, anchorToGeometry, placementRay, kSplineSelectReach,
+                    GetConstructionSettings().RailRadiusHalfInches);
+                m_SlabPointSnapFrame = frame;
+                m_SlabPointSnapInput = canvasPoint;
+                return m_SlabPointSnapResult;
+            }
+
             Vector3 start = canvasToWorld * canvasPoint;
             Vector3 nearest = start;
             // A nearby deck can attract a point, without pulling distant points across the scene.
@@ -1034,7 +1057,7 @@ namespace TiltBrush
             foreach (var stroke in m_SplineMemory.GetMemoryList)
             {
                 var target = stroke.m_Object;
-                if (stroke == m_EditableSpline || target == null || !target.activeInHierarchy ||
+                if (stroke == m_EditableSpline || !stroke.IsGeometryEnabled || target == null || !target.activeInHierarchy ||
                     !target.TryGetComponent(out SlabBrush slab) || !slab.TryClosestPointOnTop(start, range, out var hit))
                     continue;
                 range = Vector3.Distance(start, hit);
@@ -1049,10 +1072,11 @@ namespace TiltBrush
         private void ReleaseSplineKnot()
         {
             int released = m_DraggedSplineKnot;
-            bool placingTransition = m_PlacingTransitionKnot;
+            bool placingAnchoredKnot = m_PlacingTransitionKnot ||
+                released >= 0 && m_SplineTopologyIndex >= 0 && SplineIsRail;
             bool refreshOldAnchor = released >= 0 && m_SplineAction == SplineAction.MoveAndRotate &&
-                m_SplineMoveStarted && m_GrabbedKnotSlab == null && SnapSettingsPanel.AnchorToGeometry &&
-                ConstructionStrokeSettings.IsSurfaceBase(m_SplineKnotSurfaces[released]);
+                m_SplineMoveStarted && SnapSettingsPanel.AnchorToGeometry && (SplineIsRail ||
+                    m_GrabbedKnotSlab == null && ConstructionStrokeSettings.IsSurfaceBase(m_SplineKnotSurfaces[released]));
             m_GrabbedKnotSlab = null;
             m_DraggedSplineKnot = -1;
             m_PlacingTransitionKnot = false;
@@ -1065,7 +1089,7 @@ namespace TiltBrush
                 IsSplineKnotTooClose(released, m_SplineKnots[released].translation, spacing * spacing))
             {
                 RemoveSplineKnot(released);
-                placingTransition = false;
+                placingAnchoredKnot = false;
                 m_SplineTopologyIndex = -1;
                 SampleSpline();
                 if (m_EditableSpline != null)
@@ -1075,9 +1099,9 @@ namespace TiltBrush
                     return;
                 }
             }
-            if (placingTransition || refreshOldAnchor)
+            if (placingAnchoredKnot || refreshOldAnchor)
             {
-                m_SplineKnotSurfaces[released] = FindTransitionSurfaceBase(m_SplineCanvas, m_SplineKnots[released].translation);
+                m_SplineKnotSurfaces[released] = FindConstructionSurfaceBase(m_SplineCanvas, m_SplineKnots[released].translation);
                 m_NextTransitionSurfaceQuery = 0f;
                 SampleSplineSurfaces();
                 m_SplinePreviewDirty = true;
@@ -1126,7 +1150,7 @@ namespace TiltBrush
                 int i = 0;
                 while (i < before.Length && before[i].Equals(m_SplineKnots[i]))
                     i++;
-                if (i == before.Length)
+                if (i == before.Length && edit.Value.KnotSurfaces.SequenceEqual(m_SplineKnotSurfaces))
                     return;
             }
             m_SplineDraftUndo.Push(edit.Value);
@@ -1175,7 +1199,9 @@ namespace TiltBrush
 
         private void SampleSplineSurfaces()
         {
-            if (m_SplineStrokePoints.Count == 0 || !m_SplineKnotSurfaces.Exists(ConstructionStrokeSettings.IsSurfaceBase))
+            bool fitRailToSlabs = SplineIsRail && (SnapSettingsPanel.AnchorToGeometry || SnapSettingsPanel.SnapToSlab);
+            bool hasKnotSurfaces = m_SplineKnotSurfaces.Exists(ConstructionStrokeSettings.IsSurfaceBase);
+            if (m_SplineStrokePoints.Count == 0 || !hasKnotSurfaces && !fitRailToSlabs)
             {
                 m_SplineSampleSurfaces = null;
                 return;
@@ -1198,7 +1224,31 @@ namespace TiltBrush
 
             CollectAnchorSlabs();
             if (m_AnchorSlabs.Count == 0)
+            {
+                if (!hasKnotSurfaces)
+                    m_SplineSampleSurfaces = null;
                 return;
+            }
+
+            if (SplineIsRail)
+            {
+                if (fitRailToSlabs)
+                {
+                    bool hasRailSurface = RampSplineTopology.FollowRailSlabSurfaces(m_SplineKnots,
+                        m_SplineKnotSurfaces, m_SplineStrokePoints, m_SplineSampleSurfaces, m_AnchorSlabs,
+                        m_KnotAnchorSlabs, m_SplineCanvas.Pose, m_SplineClosed, SnapSettingsPanel.OrientToGeometry,
+                        kSplineSelectReach);
+                    if (!hasRailSurface)
+                        m_SplineSampleSurfaces = null;
+                }
+                else
+                {
+                    RampSplineTopology.FollowSlabSpans(m_SplineKnots, m_SplineKnotSurfaces, m_SplineStrokePoints,
+                        m_SplineSampleSurfaces, m_AnchorSlabs, m_KnotAnchorSlabs, m_SplineCanvas.Pose,
+                        m_SplineClosed, orientToGeometry: false, floorHeight);
+                }
+                return;
+            }
 
             var strokeSettings = SplineEditData;
             float scale = m_EditableSpline?.m_BrushScale ?? 1f;
@@ -1223,6 +1273,45 @@ namespace TiltBrush
                     autoOrient, tracksController, headingOffsets, fixedHeading, turns);
                 return TransitionBrush.RidingToe(m_SplineStrokePoints[index].m_Pos, floor, across, radius, tubeRadius);
             }
+        }
+
+        internal void RefreshRailDraftSupport()
+        {
+            if (m_EditableSpline != null || m_SplineCanvas == null || m_SplineKnots.Count == 0 ||
+                ObstacleBrush.ShapeFor(m_DraftSplineDescriptor) != ObstacleBrush.Shape.Rail)
+                return;
+
+            m_SlabPointSnapFrame = -1;
+            bool snapToSlab = SnapSettingsPanel.SnapToSlab;
+            bool anchorToGeometry = SnapSettingsPanel.AnchorToGeometry;
+            bool moved = false;
+            if (anchorToGeometry || snapToSlab)
+                CollectAnchorSlabs();
+
+            int radiusHalfInches = GetConstructionSettings().RailRadiusHalfInches;
+            var roomFromCanvas = m_SplineCanvas.Pose;
+            for (int i = 0; i < m_SplineKnots.Count; i++)
+            {
+                var knot = m_SplineKnots[i];
+                if (!anchorToGeometry && !snapToSlab)
+                {
+                    m_SplineKnotSurfaces[i] = default;
+                    continue;
+                }
+                var adjusted = RampSplineTopology.SnapRailPlacement(knot.translation, roomFromCanvas,
+                    m_AnchorSlabs, snapToSlab, anchorToGeometry, placementRay: null, kSplineSelectReach, radiusHalfInches);
+                if (adjusted == knot.translation)
+                    continue;
+                knot.translation = adjusted;
+                m_SplineKnots[i] = knot;
+                m_SplineHandles[i].localPosition = adjusted;
+                moved = true;
+            }
+            if (moved)
+                SampleSpline();
+            else
+                SampleSplineSurfaces();
+            m_SplinePreviewDirty = true;
         }
 
         private void CollectAnchorSlabs()
@@ -1327,7 +1416,10 @@ namespace TiltBrush
             {
                 obstacle.PreviewWidthHalfInches = NewObstacleWidth(descriptor);
                 obstacle.PreviewClosed = m_SplineClosed;
-                obstacle.PreviewConstruction = NewConstructionSettings(descriptor);
+                var settings = NewConstructionSettings(descriptor);
+                settings.SampleSurfaceBases = m_SplineSampleSurfaces;
+                obstacle.PreviewConstruction = settings;
+                obstacle.PreviewSourcePoints = m_SplineStrokePoints;
             }
             for (int i = 0; i < m_SplineStrokePoints.Count && !brush.IsOutOfVerts(); i++)
             {
@@ -2460,7 +2552,13 @@ namespace TiltBrush
             if (brush is SlabBrush slab)
                 slab.PreviewClosedSweep = m_SplineClosed;
             if (brush is ObstacleBrush obstacle)
+            {
                 obstacle.PreviewClosed = m_SplineClosed;
+                var settings = stroke.m_Construction;
+                settings.SampleSurfaceBases = m_SplineSampleSurfaces;
+                obstacle.PreviewConstruction = settings;
+                obstacle.PreviewSourcePoints = m_SplineStrokePoints;
+            }
             if (m_EditingTransitionSpline && brush is TransitionBrush transition)
             {
                 transition.PreviewStartDeckPressure = SplineDeckPressure(0);
@@ -2559,7 +2657,7 @@ namespace TiltBrush
             if (m_EditingTransitionSpline)
                 flags |= SketchMemoryScript.StrokeFlags.TransitionVariableDeck;
             ConstructionStrokeSettings? construction = null;
-            if (m_EditingTransitionSpline)
+            if (SplineUsesSurfaceBases)
             {
                 var settings = m_EditableSpline.m_Construction;
                 settings.SurfaceBase = default;
@@ -2583,6 +2681,12 @@ namespace TiltBrush
                 return false;
 
             var descriptor = SplineBrush;
+            if (ObstacleBrush.ShapeFor(descriptor) == ObstacleBrush.Shape.Rail)
+            {
+                RefreshRailDraftSupport();
+                if (!HasValidSplineSamples)
+                    return false;
+            }
             bool isSlab = SlabBrush.IsSlab(descriptor);
             if (isSlab && SlabBrush.ExceedsBudget(m_SplineStrokePoints, NewSlabDimensions, 1f, m_SplineClosed,
                     NewConstructionSettings(descriptor)))
@@ -2624,7 +2728,7 @@ namespace TiltBrush
             if (TransitionBrush.IsStandalonePoolCoping(descriptor))
                 flags = TransitionBrush.FlagsWithPoolCopingDimensions(flags, TransitionBrush.PoolCopingDepthHalfInches);
             var construction = NewConstructionSettings(descriptor);
-            if (TransitionBrush.IsTransition(descriptor))
+            if (SplineUsesSurfaceBases)
             {
                 construction.SampleSurfaceBases = (Plane[])m_SplineSampleSurfaces?.Clone();
                 construction.KnotSurfaceBases = m_SplineSampleSurfaces != null ? m_SplineKnotSurfaces.ToArray() : null;

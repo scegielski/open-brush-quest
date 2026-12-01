@@ -14,6 +14,22 @@ namespace TiltBrush
         private const string kPreference = "Skater.Character";
         private const BindingFlags kInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
+        [Test]
+        public void SkaterStartQuarterTurnsKeepTheBoardPosition()
+        {
+            var start = TrTransform.TRS(new Vector3(2f, 3f, 4f), Quaternion.Euler(20f, 35f, -10f), 0.5f);
+            var up = start.rotation * Vector3.up;
+            for (int turns = 1; turns <= 4; turns++)
+            {
+                var turned = FreePaintTool.RotateSkaterStart(start, turns);
+                var expected = Quaternion.AngleAxis(turns * 90f, up) * (start.rotation * Vector3.forward);
+                Assert.That(turned.translation, Is.EqualTo(start.translation));
+                Assert.That(turned.scale, Is.EqualTo(start.scale));
+                Assert.That(Vector3.Angle(turned.rotation * Vector3.forward, expected), Is.LessThan(0.05f));
+                Assert.That(Vector3.Angle(turned.rotation * Vector3.up, up), Is.LessThan(0.05f));
+            }
+        }
+
         [UnityTest]
         public IEnumerator StartPreviewShowsOnFirstUseAndStaysAtItsPlacedPose()
         {

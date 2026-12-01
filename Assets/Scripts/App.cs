@@ -980,7 +980,8 @@ namespace TiltBrush
                     {
                         if (!BrushCatalog.m_Instance.IsLoading
                             && !EnvironmentCatalog.m_Instance.IsLoading
-                            && !m_ShaderWarmup.activeInHierarchy)
+                            && !m_ShaderWarmup.activeInHierarchy
+                            && !QuestSketchAnchor.IsLocating)
                         {
                             if (AppAllowsCreation())
                             {

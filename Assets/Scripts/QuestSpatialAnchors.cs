@@ -69,6 +69,9 @@ namespace TiltBrush
         /// True when the native feature is ready for an anchor request.
         internal static bool IsAvailable => sm_Active != null && sm_Active.m_Running;
 
+        internal static bool IsReadyForAnchorRequest => IsAvailable &&
+            Interlocked.Read(ref sm_DisplayTime) > 0 && GetCurrentAppSpace() != 0;
+
         /// Saves a Unity tracking-space pose, expressed in meters, as a local Quest anchor.
         internal static async Task<Guid?> SaveAsync(Pose trackingPose, CancellationToken token = default)
         {

@@ -31,6 +31,20 @@ namespace TiltBrush
         private static bool IsShallowCopingApproach(Vector3 travel, Vector3 tangent) =>
             Mathf.Abs(Vector3.Dot(travel.normalized, tangent.normalized)) >= 0.70710578f;
 
+        private const float kRailGrindReach = 0.32f;
+        private const float kRailGrindMinAlongSpeed = 0.30f;
+        private const float kRailGrindLowestTruck = -0.065f;
+        private const float kRailOllieLateralReach = 0.22f;
+
+        private static bool CanApproachRail(Vector3 velocity, Vector3 tangent, float meter)
+        {
+            var travel = Vector3.ProjectOnPlane(velocity, Vector3.up).normalized;
+            var railHeading = Vector3.ProjectOnPlane(tangent, Vector3.up).normalized;
+            const float cos65Degrees = 0.422618f;
+            return Mathf.Abs(Vector3.Dot(velocity, tangent)) >= kRailGrindMinAlongSpeed * meter &&
+                Mathf.Abs(Vector3.Dot(travel, railHeading)) >= cos65Degrees;
+        }
+
         private float GrindHeight => kTruckGrindHeight * RideMeter;
         private float GrindRange => 0.23f * RideMeter;
         private float MinGrindSpeed => 0.85f * RideMeter;
@@ -43,6 +57,7 @@ namespace TiltBrush
             public readonly bool Closed;
             public bool Steel;
             public bool IsObstacle;
+            public bool IsStandaloneRail;
             public bool HasDeck;
             public int TileRows;
             public float TileStartBelowLip;
@@ -161,7 +176,8 @@ namespace TiltBrush
                     positions[i] = canvas.TransformPoint(samples[i].m_Pos);
                 m_CopingRails.Add(new CopingRail(positions)
                 {
-                    IsObstacle = true, Steel = obstacle != ObstacleBrush.Shape.PoolLedge, Surface = surface,
+                    IsObstacle = true, IsStandaloneRail = obstacle == ObstacleBrush.Shape.Rail,
+                    Steel = obstacle != ObstacleBrush.Shape.PoolLedge, Surface = surface,
                     HasDeck = obstacle != ObstacleBrush.Shape.Rail,
                 });
                 return;
@@ -219,14 +235,15 @@ namespace TiltBrush
 
         private bool FindRail(Vector3 position, Vector3 velocity, CopingRail excluded,
             out CopingRail bestRail, out float bestDistance, out float bestVelocity, bool obstacles = false,
-            float landingStep = 0f)
+            float landingStep = 0f, bool standaloneOnly = false)
         {
             bestRail = null;
             bestDistance = bestVelocity = 0f;
-            float bestScore = GrindRange * GrindRange;
+            float bestScore = landingStep > 0f ? Mathf.Pow(kRailGrindReach * RideMeter, 2f) : GrindRange * GrindRange;
             foreach (var rail in m_CopingRails)
             {
-                if (rail == excluded || rail.IsObstacle != obstacles || rail.Bounds.SqrDistance(position) > bestScore)
+                if (rail == excluded || rail.IsObstacle != obstacles || standaloneOnly && !rail.IsStandaloneRail ||
+                    rail.Bounds.SqrDistance(position) > bestScore)
                     continue;
                 for (int i = 1; i < rail.Points.Length; ++i)
                 {
@@ -237,9 +254,13 @@ namespace TiltBrush
                         continue;
                     Vector3 direction = segment / length;
                     float alongSpeed = Vector3.Dot(velocity, direction);
-                    if (Mathf.Abs(alongSpeed) < MinGrindSpeed ||
-                        !IsShallowCopingApproach(Vector3.ProjectOnPlane(velocity, Vector3.up),
-                            Vector3.ProjectOnPlane(direction, Vector3.up)))
+                    bool landingOnRail = rail.IsStandaloneRail && landingStep > 0f;
+                    bool validApproach = landingOnRail
+                        ? CanApproachRail(velocity, direction, RideMeter)
+                        : Mathf.Abs(alongSpeed) >= MinGrindSpeed &&
+                            IsShallowCopingApproach(Vector3.ProjectOnPlane(velocity, Vector3.up),
+                                Vector3.ProjectOnPlane(direction, Vector3.up));
+                    if (!validApproach)
                         continue;
                     float along = Mathf.Clamp(Vector3.Dot(position - start, direction), 0f, length);
                     float distance = rail.Distances[i - 1] + along;
@@ -251,10 +272,17 @@ namespace TiltBrush
                         Vector3.Dot(offset, direction * Mathf.Sign(alongSpeed)) > 0.04f * RideMeter)
                         continue;
                     float score = offset.sqrMagnitude;
-                    if (offset.y < -0.08f * RideMeter || score >= bestScore)
+                    if (offset.y < -0.08f * RideMeter || score >= bestScore ||
+                        !landingOnRail && score >= GrindRange * GrindRange)
                         continue;
-                    if (landingStep > 0f && !CanLandOnGrindEdge(offset, velocity.y * landingStep, RideMeter))
-                        continue;
+                    if (landingStep > 0f)
+                    {
+                        bool catches = rail.IsStandaloneRail
+                            ? CanLandOnStandaloneRail(offset, (velocity.y - direction.y * alongSpeed) * landingStep, RideMeter)
+                            : CanLandOnGrindEdge(offset, velocity.y * landingStep, RideMeter);
+                        if (!catches)
+                            continue;
+                    }
 
                     bestScore = score;
                     bestRail = rail;
@@ -276,15 +304,33 @@ namespace TiltBrush
             offset.y + verticalStep <= 0.05f * meter &&
             offset.x * offset.x + offset.z * offset.z <= 0.14f * 0.14f * meter * meter;
 
+        private static bool CanLandOnStandaloneRail(Vector3 offset, float relativeVerticalStep, float meter) =>
+            relativeVerticalStep <= 0f && offset.y >= kRailGrindLowestTruck * meter &&
+            offset.y + relativeVerticalStep <= 0.115f * meter &&
+            offset.x * offset.x + offset.z * offset.z <= kRailOllieLateralReach * kRailOllieLateralReach * meter * meter;
+
         private bool TryLandObstacleGrind(Vector3 velocity, float dt)
         {
-            if (m_GrindCooldown > 0f || m_OllieTime < 0.12f || velocity.y > 0f)
+            if (m_GrindCooldown > 0f || m_OllieTime < 0.06f || velocity.y > 0f)
                 return false;
             Vector3 contact = m_Body.position - Vector3.up * GrindHeight +
                 Vector3.ProjectOnPlane(velocity, Vector3.up) * (0.5f * dt);
             if (!FindRail(contact, velocity, null, out var rail, out float distance, out _, obstacles: true,
-                    landingStep: dt))
-                return false;
+                    landingStep: dt, standaloneOnly: m_OllieTime < 0.12f))
+            {
+                // Let the leading truck catch the start of the rail while the board center is still short.
+                Vector3 leading = (m_RidingFakie ? -m_Heading : m_Heading) * (kTruckAxleOffset * RideMeter);
+                if (!FindRail(contact + leading, velocity, null, out rail, out _, out float speed,
+                        obstacles: true, landingStep: dt, standaloneOnly: true))
+                    return false;
+                distance = rail.NearestDistance(contact);
+                var railPoint = rail.Sample(distance, out var entryTangent);
+                var planarOffset = Vector3.ProjectOnPlane(contact - railPoint, Vector3.up);
+                var lateralOffset = Vector3.ProjectOnPlane(planarOffset, Vector3.ProjectOnPlane(entryTangent, Vector3.up));
+                if (lateralOffset.sqrMagnitude > Mathf.Pow(kRailOllieLateralReach * RideMeter, 2f) ||
+                    !rail.Closed && !HasGrindRailAhead(distance, rail.Length, speed, 0.08f * RideMeter))
+                    return false;
+            }
 
             rail.Sample(distance, out var tangent);
             ResetOllie();
@@ -380,7 +426,8 @@ namespace TiltBrush
             }
 
             bool timedSlash = m_GrindMove == CopingMove.SlashGrind && m_GrindTime >= m_SlashGrindDuration;
-            float steerReleaseTime = m_GrindRollOn ? 0.16f : 0.10f;
+            float steerReleaseTime = m_GrindRail.IsStandaloneRail ? kRollOnGrindDuration :
+                m_GrindRollOn ? 0.16f : 0.10f;
             if ((m_OllieCharge <= 0f && (timedSlash || (m_GrindTime > steerReleaseTime && Mathf.Abs(m_Steering) > 0.8f))) ||
                 Mathf.Abs(m_GrindVelocity) < 0.35f * RideMeter)
             {

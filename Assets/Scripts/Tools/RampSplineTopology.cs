@@ -218,7 +218,7 @@ namespace TiltBrush
         internal static void FollowSlabSpans(IReadOnlyList<TrTransform> knots, IReadOnlyList<Plane> knotBases,
             IReadOnlyList<PointerManager.ControlPoint> samples, Plane[] sampleBases, IReadOnlyList<SlabBrush> slabs,
             List<SlabBrush> knotSlabs, TrTransform roomFromCanvas, bool closed, bool orientToGeometry, float floorHeight,
-            Func<int, Plane, Vector3> ridingToe)
+            Func<int, Plane, Vector3> ridingToe = null)
         {
             knotSlabs.Clear();
             if (slabs.Count == 0 || knots.Count < 2 || samples.Count != SplineCurve.GetSampleCount(knots.Count, closed))
@@ -273,6 +273,8 @@ namespace TiltBrush
                 Vector3 rim = samples[index].m_Pos;
                 if (!TryGetSlabSurface(slab, roomFromCanvas, rim, align, out surface))
                 {
+                    if (ridingToe == null)
+                        return false;
                     // The rim can bow beyond the slab even though the riding toe is still on it.
                     Vector3 toe = ridingToe(index, sampleBases[index]);
                     if (!TryGetSlabSurface(slab, roomFromCanvas, toe, align, out surface))
@@ -281,7 +283,7 @@ namespace TiltBrush
 
                 // As height changes the toe moves. Use the slab at the seam when it is on top,
                 // and fall back to the support below the rim when the toe is beyond the edge.
-                for (int pass = 0; pass < 2; pass++)
+                for (int pass = 0; ridingToe != null && pass < 2; pass++)
                 {
                     Vector3 toe = ridingToe(index, surface);
                     if (!TryGetSlabSurface(slab, roomFromCanvas, toe, align, out var atToe))
@@ -289,6 +291,136 @@ namespace TiltBrush
                     surface = atToe;
                 }
                 return true;
+            }
+        }
+
+        private const float kRailSlabSnapDistance = 6f * TransitionBrush.UnitsPerInch;
+
+        private static bool TryHitRailSlab(IReadOnlyList<SlabBrush> slabs, Ray ray, Vector3 up, float reach,
+            out SlabBrush slab, out SlabBrush.SculptSurfaceHit hit)
+        {
+            slab = null;
+            hit = default;
+            foreach (var candidate in slabs)
+            {
+                if (!candidate.Raycast(ray, reach, out var surface))
+                    continue;
+                Vector3 normal = candidate.SurfaceNormal(surface);
+                if (Vector3.Dot(normal, up) < 0.1f || Vector3.Dot(normal, -ray.direction) <= 0f)
+                    continue;
+                hit = surface;
+                slab = candidate;
+                reach = Vector3.Distance(ray.origin, surface.Position);
+            }
+            return slab != null;
+        }
+
+        internal static Vector3 SnapRailPlacement(Vector3 point, TrTransform roomFromCanvas,
+            IReadOnlyList<SlabBrush> slabs, bool snapToSlab, bool anchorToGeometry, Ray? placementRay, float reach,
+            int radiusHalfInches)
+        {
+            var canvasFromRoom = roomFromCanvas.inverse;
+            var up = roomFromCanvas.rotation * Vector3.up;
+            float clearance = (Mathf.Clamp(radiusHalfInches == 0 ? 2 : radiusHalfInches, 1, 24) + 2f)
+                * TransitionBrush.UnitsPerInch;
+            float railHeight = Mathf.Max(12f * TransitionBrush.UnitsPerInch, clearance);
+            Vector3 worldPoint = roomFromCanvas * point;
+            if (snapToSlab)
+            {
+                float nearest = kRailSlabSnapDistance * roomFromCanvas.scale;
+                Vector3 contact = worldPoint;
+                bool snapped = false;
+                foreach (var slab in slabs)
+                {
+                    if (!slab.TryClosestPointOnTop(worldPoint, nearest, out var found))
+                        continue;
+                    nearest = Vector3.Distance(worldPoint, found);
+                    contact = found;
+                    snapped = true;
+                }
+                if (snapped)
+                    return canvasFromRoom * contact + Vector3.up * railHeight;
+            }
+
+            if (!anchorToGeometry)
+                return point;
+
+            // Include the slab just above the cursor. The tube needs clearance when someone
+            // draws against the slab face or when a snap/grid step puts the cursor inside it.
+            var down = new Ray(worldPoint + up * (kRailSlabSnapDistance * roomFromCanvas.scale), -up);
+            if (TryHitRailSlab(slabs, down, up, reach, out _, out var below))
+            {
+                float slabHeight = (canvasFromRoom * below.Position).y;
+                if (point.y < slabHeight + clearance)
+                    point.y = slabHeight + railHeight;
+            }
+            else if (placementRay is Ray aimed && TryHitRailSlab(slabs, aimed, up, reach, out _, out var onSlab))
+            {
+                // The spline cursor has an adjustable laser depth, which can stop short of
+                // a slab the user is pointing at. In that case the laser supplies the footing.
+                point = canvasFromRoom * onSlab.Position + Vector3.up * railHeight;
+            }
+            return point;
+        }
+
+        internal static Plane RailSlabSurface(IReadOnlyList<SlabBrush> slabs, TrTransform roomFromCanvas,
+            Vector3 position, bool orient, float reach, out SlabBrush slab)
+        {
+            Vector3 up = roomFromCanvas.rotation * Vector3.up;
+            var ray = new Ray(roomFromCanvas * position + up * (kRailSlabSnapDistance * roomFromCanvas.scale), -up);
+            if (!TryHitRailSlab(slabs, ray, up, reach, out slab, out var hit))
+                return default;
+            var canvasFromRoom = roomFromCanvas.inverse;
+            Vector3 normal = orient ? canvasFromRoom.rotation * slab.SurfaceNormal(hit, smooth: true) : Vector3.up;
+            if (normal.y < 0.1f)
+                normal = Vector3.up;
+            return new Plane(normal, canvasFromRoom * hit.Position);
+        }
+
+        internal static bool FollowRailSlabSurfaces(IReadOnlyList<TrTransform> knots, List<Plane> knotBases,
+            IReadOnlyList<PointerManager.ControlPoint> samples, Plane[] sampleBases, IReadOnlyList<SlabBrush> slabs,
+            List<SlabBrush> knotSlabs, TrTransform roomFromCanvas, bool closed, bool orient, float reach)
+        {
+            bool hasSurface = false;
+            knotSlabs.Clear();
+            for (int i = 0; i < knots.Count; i++)
+            {
+                var plane = knotBases[i];
+                // Keep an explicit non-slab surface unless the edited point now anchors to a slab.
+                var slab = FindAnchoredSlab(knots[i].translation, plane, slabs, roomFromCanvas);
+                bool hadSlab = slab != null;
+                var surface = SurfaceBelow(knots[i].translation, out slab);
+                if (slab != null || hadSlab)
+                    knotBases[i] = surface;
+                knotSlabs.Add(slab);
+                hasSurface |= ConstructionStrokeSettings.IsSurfaceBase(knotBases[i]);
+            }
+
+            int stride = SplineCurve.SamplesPerSegment;
+            int last = knots.Count - 1;
+            for (int i = 0; i < samples.Count; i++)
+            {
+                var surface = SurfaceBelow(samples[i].m_Pos, out var slab);
+                if (slab != null)
+                {
+                    sampleBases[i] = surface;
+                    hasSurface = true;
+                }
+                else
+                {
+                    int from = closed ? (i / stride) % (last + 1) : Mathf.Min(i / stride, last);
+                    int to = closed ? (from + 1) % (last + 1) : Mathf.Min(from + 1, last);
+                    // At a slab edge a discrete post falls back to the build plane.
+                    if (knotSlabs[from] != null || (i % stride != 0 && knotSlabs[to] != null))
+                        sampleBases[i] = default;
+                }
+            }
+            knotSlabs.Clear();
+            return hasSurface;
+
+            Plane SurfaceBelow(Vector3 position, out SlabBrush slab)
+            {
+                return RailSlabSurface(slabs, roomFromCanvas, position, orient, reach, out slab);
             }
         }
 

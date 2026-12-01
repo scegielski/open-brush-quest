@@ -404,7 +404,10 @@ namespace TiltBrush
                 vertex.x < 6f * kInch), Is.True);
         }
 
-        private Mesh DrawObstacle(string name, int width, params Vector3[] path)
+        private Mesh DrawObstacle(string name, int width, params Vector3[] path) =>
+            DrawObstacle(name, width, default, path);
+
+        private Mesh DrawObstacle(string name, int width, ConstructionStrokeSettings construction, params Vector3[] path)
         {
             var descriptor = AssetDatabase.LoadAssetAtPath<BrushDescriptor>(
                 $"Assets/Resources/Brushes/Basic/Transition/{name}.asset");
@@ -413,7 +416,13 @@ namespace TiltBrush
                 "Instantiating mesh due to calling MeshFilter.mesh during edit mode. This will leak meshes. Please use MeshFilter.sharedMesh instead.");
             var brush = (ObstacleBrush)BaseBrushScript.Create(m_Parent.transform, TrTransform.T(path[0]),
                 descriptor, Color.gray, 1f);
-            brush.SetStrokeData(new StrokeData { m_SlabDimensions = new SlabDimensions { WidthHalfInches = width } });
+            brush.SetStrokeData(new StrokeData
+            {
+                m_SlabDimensions = new SlabDimensions { WidthHalfInches = width },
+                m_Construction = construction,
+                m_ControlPoints = construction.SampleSurfaceBases != null
+                    ? path.Select(position => new PointerManager.ControlPoint { m_Pos = position }).ToArray() : null
+            });
             for (int i = 1; i < path.Length; ++i)
                 brush.UpdatePosition_LS(TrTransform.T(path[i]), 1f);
             brush.ApplyChangesToVisuals();
@@ -541,6 +550,88 @@ namespace TiltBrush
                 .Where(item => Mathf.Abs(item.vertex.z) < 0.0001f && Mathf.Abs(item.normal.z) < 0.0001f)
                 .Select(item => item.normal).Distinct();
             Assert.That(railNormals.Count(), Is.GreaterThanOrEqualTo(24));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RailFeetFollowSlabInMiddleOfSpanAndUseBuildPlaneBeyondItsEdges(bool orient)
+        {
+            float floor = App.Scene.FloorHeightCanvasUnits;
+            var slab = Draw(Dimensions(width: 36, grid: 6),
+                new[] { new Vector3(0f, floor / kInch + 16f, 24f), new Vector3(0f, floor / kInch + 28f, 72f) });
+            var start = new Vector3(0f, floor + 50f * kInch, 0f);
+            var end = start + Vector3.forward * (96f * kInch);
+            var knots = new[] { TrTransform.T(start), TrTransform.T(end) };
+            var knotBases = new List<Plane> { default, default };
+            int count = SplineCurve.GetSampleCount(knots.Length, closed: false);
+            var samples = Enumerable.Range(0, count).Select(i => new PointerManager.ControlPoint
+                { m_Pos = Vector3.Lerp(start, end, i / (float)(count - 1)) }).ToArray();
+            var surfaces = new Plane[samples.Length];
+            Assert.That(RampSplineTopology.FollowRailSlabSurfaces(knots, knotBases, samples, surfaces, new[] { slab },
+                new List<SlabBrush>(), TrTransform.identity, closed: false, orient: orient, reach: 100f * kInch), Is.True);
+            Assert.That(surfaces[0].normal, Is.EqualTo(Vector3.zero));
+            Assert.That(surfaces[^1].normal, Is.EqualTo(Vector3.zero));
+            var middle = surfaces[surfaces.Length / 2];
+            Vector3 normal = orient ? new Vector3(0f, 1f, -0.25f).normalized : Vector3.up;
+            Assert.That(Vector3.Distance(middle.normal, normal), Is.LessThan(1e-4f));
+            Vector3 middleFoot = new(0f, floor + 22f * kInch, 48f * kInch);
+            Assert.That(middle.GetDistanceToPoint(middleFoot), Is.Zero.Within(1e-4f));
+
+            var construction = new ConstructionStrokeSettings { SampleSurfaceBases = surfaces };
+            Mesh mesh = DrawObstacle("Rail", 48, construction, samples.Select(point => point.m_Pos).ToArray());
+            Assert.That(mesh.bounds.max.y, Is.EqualTo(start.y).Within(1e-4f));
+            var footVertices = mesh.vertices.Zip(mesh.normals, (vertex, direction) => (vertex, direction)).ToArray();
+            var middlePlateBottom = footVertices.Where(item =>
+                Mathf.Abs(item.vertex.z - middleFoot.z) < 2f * kInch &&
+                // The tube underside also faces down when the plate is horizontal.
+                Mathf.Abs(item.vertex.x) > 6f * kInch &&
+                Vector3.Distance(item.direction, -normal) < 1e-4f).ToArray();
+            Assert.That(middlePlateBottom.Length, Is.EqualTo(4));
+            Assert.That(middlePlateBottom.All(item => Mathf.Abs(middle.GetDistanceToPoint(item.vertex)) < 1e-4f), Is.True);
+            Assert.That(footVertices.Count(item => Mathf.Abs(item.vertex.y - floor) < 1e-4f &&
+                item.direction == Vector3.down), Is.EqualTo(8));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AuthoringRailAgainstSlabLeavesRoomForPosts(bool snapPoints)
+        {
+            const float slabHeight = 20f;
+            var slab = Draw(Dimensions(width: 36, grid: 6),
+                new[] { new Vector3(0f, slabHeight, 12f), new Vector3(0f, slabHeight, 72f) });
+            var slabs = new[] { slab };
+            var contact = new Vector3(0f, slabHeight, 26f) * kInch;
+            var rayOrigin = new Vector3(0f, 50f, -25f) * kInch;
+            var pointingAtSlab = new Ray(rayOrigin, contact - rayOrigin);
+            // The controller's draw depth can end before the slab, or slightly inside it.
+            Vector3 start = RampSplineTopology.SnapRailPlacement(pointingAtSlab.GetPoint(12f * kInch),
+                TrTransform.identity, slabs, snapPoints, anchorToGeometry: true, pointingAtSlab, 100f * kInch, 2);
+            var end = contact + new Vector3(0f, -0.5f, 35f) * kInch;
+            end = RampSplineTopology.SnapRailPlacement(end, TrTransform.identity, slabs, snapPoints,
+                anchorToGeometry: true, placementRay: null, 100f * kInch, 2);
+            Assert.That(Vector3.Distance(start, contact + Vector3.up * (12f * kInch)), Is.LessThan(1e-4f));
+            Assert.That(end.y, Is.EqualTo(start.y).Within(1e-4f));
+            var heightReference = RampSplineTopology.RailSlabSurface(slabs, TrTransform.identity, start,
+                orient: false, 100f * kInch, out var heightSlab);
+            Assert.That(heightSlab, Is.SameAs(slab));
+            Assert.That(heightReference.GetDistanceToPoint(start) / kInch, Is.EqualTo(12f).Within(0.001f));
+            Vector3 raised = start + Vector3.up * (12f * kInch);
+            Assert.That(RampSplineTopology.SnapRailPlacement(raised, TrTransform.identity, slabs, snapPoints,
+                anchorToGeometry: true, placementRay: null, 100f * kInch, 2), Is.EqualTo(raised));
+
+            var knots = new[] { TrTransform.T(start), TrTransform.T(end) };
+            var knotBases = new List<Plane> { default, default };
+            int count = SplineCurve.GetSampleCount(knots.Length, closed: false);
+            var samples = Enumerable.Range(0, count).Select(i => new PointerManager.ControlPoint
+                { m_Pos = Vector3.Lerp(start, end, i / (float)(count - 1)) }).ToArray();
+            var surfaces = new Plane[samples.Length];
+            Assert.That(RampSplineTopology.FollowRailSlabSurfaces(knots, knotBases, samples, surfaces, slabs,
+                new List<SlabBrush>(), TrTransform.identity, closed: false, orient: true, reach: 100f * kInch), Is.True);
+
+            var construction = new ConstructionStrokeSettings { SampleSurfaceBases = surfaces };
+            Mesh mesh = DrawObstacle("Rail", 48, construction, samples.Select(point => point.m_Pos).ToArray());
+            Assert.That(mesh.bounds.min.y, Is.EqualTo(slabHeight * kInch).Within(1e-4f));
+            Assert.That(mesh.bounds.max.y, Is.EqualTo(start.y).Within(1e-4f));
         }
 
         [Test]

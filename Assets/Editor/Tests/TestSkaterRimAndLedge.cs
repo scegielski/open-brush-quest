@@ -107,7 +107,7 @@ namespace TiltBrush
         }
 
         [UnityTest]
-        public IEnumerator LedgeAllowsRideOnGrindFromTopButNotAStandaloneRail()
+        public IEnumerator LedgeRequiresMatchingDeckSupport()
         {
             yield return new EnterPlayMode();
             using (var course = new Course())
@@ -133,6 +133,66 @@ namespace TiltBrush
                 Assert.That(course.Get("m_GrindRollOn"), Is.True);
                 course.Step(10);
                 Assert.That(course.Body.position.z, Is.GreaterThan(entry.z + 0.15f * kMeter));
+            }
+            yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
+        public IEnumerator StandaloneRailCatchesRollOnsAndDescendingOllies()
+        {
+            yield return new EnterPlayMode();
+            using (var course = new Course())
+            {
+                object rail = course.AddStandaloneRail(1.2f);
+                course.Body.position = new Vector3(-0.31f, 1.29f, -1f) * course.Meter;
+                course.Body.linearVelocity = new Vector3(0.61f, 0f, 0.43f) * course.Meter;
+                Physics.SyncTransforms();
+                course.Step();
+                Assert.That(course.Get("m_GrindRail"), Is.SameAs(rail));
+                Assert.That(course.Get("m_GrindMove"), Is.EqualTo(SkaterTool.CopingMove.FiftyFifty));
+                Assert.That(course.Get("m_GrindRollOn"), Is.True);
+            }
+
+            using (var course = new Course())
+            {
+                const float height = 1.45f;
+                object rail = course.AddStandaloneRail(height);
+                course.Body.position = new Vector3(-0.075f, 1.29f, -1f) * course.Meter;
+                course.Body.linearVelocity = new Vector3(0.22f, 0f, 1.8f) * course.Meter;
+                Physics.SyncTransforms();
+                course.Step();
+                Assert.That(course.Get("m_GrindRail"), Is.Null, "Rolling below the rail must not pull the board up.");
+
+                course.Body.position = new Vector3(0.03f, height + 0.145f, -0.5f) * course.Meter;
+                course.Body.linearVelocity = new Vector3(0f, 0.15f, 0.65f) * course.Meter;
+                course.Set("m_OllieTime", 0.08f);
+                course.Set("m_OllieDuration", 0.25f);
+                Physics.SyncTransforms();
+                course.Step();
+                Assert.That(course.Get("m_GrindRail"), Is.Null, "A rising ollie should clear the rail.");
+
+                course.Body.position = new Vector3(-0.19f, height + 0.185f, -0.5f) * course.Meter;
+                course.Body.linearVelocity = new Vector3(0.49f, -0.25f, 0.35f) * course.Meter;
+                Physics.SyncTransforms();
+                course.Step();
+                Assert.That(course.Get("m_GrindRail"), Is.SameAs(rail));
+                Assert.That(course.Get("m_GrindMove"), Is.EqualTo(SkaterTool.CopingMove.FiftyFifty));
+                Assert.That(course.Get("m_OllieTime"), Is.EqualTo(0f));
+            }
+
+            using (var course = new Course())
+            {
+                const float height = 1.45f;
+                object rail = course.AddStandaloneRail(height);
+                course.Body.position = new Vector3(0f, height + 0.15f, -2.36f) * course.Meter;
+                course.Body.linearVelocity = new Vector3(0f, -0.25f, 0.65f) * course.Meter;
+                course.Set("m_OllieTime", 0.09f);
+                course.Set("m_OllieDuration", 0.30f);
+                Physics.SyncTransforms();
+                course.Step();
+                Assert.That(course.Get("m_GrindRail"), Is.SameAs(rail),
+                    "The front truck can reach a rail before the center of the board.");
+                Assert.That(course.Get("m_GrindDistance"), Is.EqualTo(0f).Within(0.001f));
             }
             yield return new ExitPlayMode();
         }
@@ -282,6 +342,27 @@ namespace TiltBrush
                     ((HashSet<Collider>)Get("m_AirRamps")).Add(m_Ramp);
                     ((IList)Get("m_RampLips")).Add(rail);
                 }
+                return rail;
+            }
+
+            internal object AddStandaloneRail(float height)
+            {
+                var tube = new GameObject("Standalone rail collider", typeof(BoxCollider));
+                tube.transform.SetParent(m_Ramp.transform.parent, false);
+                tube.transform.position = new Vector3(0f, height - 0.025f, 0f) * Meter;
+                var collider = tube.GetComponent<BoxCollider>();
+                collider.size = new Vector3(0.05f, 0.05f, 4f) * Meter;
+                collider.sharedMaterial = m_Material;
+                ((List<Collider>)Get("m_Track")).Add(collider);
+
+                var type = typeof(SkaterTool).GetNestedType("CopingRail", BindingFlags.NonPublic);
+                var points = new[] { new Vector3(0f, height, -2f) * Meter, new Vector3(0f, height, 2f) * Meter };
+                var rail = System.Activator.CreateInstance(type, new object[] { points });
+                type.GetField("IsObstacle").SetValue(rail, true);
+                type.GetField("IsStandaloneRail").SetValue(rail, true);
+                type.GetField("Steel").SetValue(rail, true);
+                type.GetField("Surface").SetValue(rail, collider);
+                ((IList)Get("m_CopingRails")).Add(rail);
                 return rail;
             }
 

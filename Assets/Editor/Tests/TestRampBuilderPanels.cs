@@ -2221,6 +2221,26 @@ namespace TiltBrush
         }
 
         [Test]
+        public void SceneSettingsWiresOriginResetBelowCalibration()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SceneSettingsPanel.prefab");
+            var panel = prefab.GetComponent<SnapSettingsPanel>();
+            var properties = new SerializedObject(panel);
+            var calibrate = (TextActionButton)properties.FindProperty("m_CalibrationButton").objectReferenceValue;
+            var reset = (TextActionButton)properties.FindProperty("m_ResetGridOriginButton").objectReferenceValue;
+            var hint = (TMPro.TextMeshPro)properties.FindProperty("m_CalibrationHint").objectReferenceValue;
+
+            Assert.That(reset, Is.Not.Null);
+            Assert.That(reset.m_ButtonLabel, Is.EqualTo("Reset Origin to Controller"));
+            Assert.That(reset.transform.localPosition.y, Is.LessThan(calibrate.transform.localPosition.y));
+            Assert.That(hint.transform.localPosition.y, Is.LessThan(reset.transform.localPosition.y));
+            var call = new SerializedObject(reset).FindProperty("m_Action.m_PersistentCalls.m_Calls").GetArrayElementAtIndex(0);
+            Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
+            Assert.That(call.FindPropertyRelative("m_MethodName").stringValue,
+                Is.EqualTo(nameof(SnapSettingsPanel.ResetGridOriginToController)));
+        }
+
+        [Test]
         public void SceneScaleArrowsStepByOneTenth()
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SceneSettingsPanel.prefab");

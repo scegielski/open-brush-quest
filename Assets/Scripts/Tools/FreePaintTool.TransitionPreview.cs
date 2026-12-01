@@ -28,13 +28,16 @@ namespace TiltBrush
         private Plane m_PreviewSurfaceBase;
         private readonly SplineStrokePicker m_ConstructionSurfacePicker = new();
 
-        private Plane FindTransitionSurfaceBase(CanvasScript canvas, Vector3 coping)
+        private Plane FindConstructionSurfaceBase(CanvasScript canvas, Vector3 point)
         {
             if (!SnapSettingsPanel.AnchorToGeometry || SketchMemoryScript.m_Instance == null)
                 return default;
 
             var roomFromCanvas = canvas.Pose;
-            var ray = new Ray(roomFromCanvas * coping, roomFromCanvas.rotation * Vector3.down);
+            // A spline point snapped exactly onto a slab must still hit its top.
+            const float clearance = 0.125f * TransitionBrush.UnitsPerInch;
+            var ray = new Ray(roomFromCanvas * (point + Vector3.up * clearance),
+                roomFromCanvas.rotation * Vector3.down);
             float depth = kSplineSelectReach;
             Vector3 normal = Vector3.zero;
             m_ConstructionSurfacePicker.BeginQuery();
@@ -63,7 +66,7 @@ namespace TiltBrush
             if (Time.unscaledTime >= m_NextTransitionSurfaceQuery || orient != m_PreviewSurfaceOrientation)
             {
                 // Keep a live preview while aiming without traversing the existing meshes every frame.
-                m_PreviewSurfaceBase = FindTransitionSurfaceBase(canvas, coping);
+                m_PreviewSurfaceBase = FindConstructionSurfaceBase(canvas, coping);
                 m_PreviewSurfaceOrientation = orient;
                 m_NextTransitionSurfaceQuery = Time.unscaledTime + 0.08f;
             }
@@ -136,7 +139,10 @@ namespace TiltBrush
             {
                 if (m_TransitionPreviewLine != null)
                     m_TransitionPreviewLine.gameObject.SetActive(false);
-                DrawBrushHeightLabel(roomFromCanvas, drawingPoint, floorHeight, heightViewer, parent);
+                Plane support = default;
+                if (spline && heightViewer != null && ObstacleBrush.ShapeFor(descriptor) == ObstacleBrush.Shape.Rail)
+                    support = RailHeightReference(roomFromCanvas, drawingPoint, useKnot ? knotIndex : -1);
+                DrawBrushHeightLabel(roomFromCanvas, drawingPoint, floorHeight, heightViewer, parent, support);
                 m_TransitionPreviewStatus = "Transition brush is inactive";
                 return;
             }
@@ -349,6 +355,19 @@ namespace TiltBrush
                 m_SteelPreviewLine.enabled = false;
             if (m_BrushHeightLabel != null)
                 m_BrushHeightLabel.renderer.enabled = false;
+        }
+
+        private Plane RailHeightReference(TrTransform roomFromCanvas, Vector3 point, int knotIndex)
+        {
+            if (knotIndex >= 0 && ConstructionStrokeSettings.IsSurfaceBase(m_SplineKnotSurfaces[knotIndex]))
+                return m_SplineKnotSurfaces[knotIndex];
+
+            if (!SnapSettingsPanel.AnchorToGeometry && !SnapSettingsPanel.SnapToSlab)
+                return default;
+
+            CollectAnchorSlabs();
+            return RampSplineTopology.RailSlabSurface(m_AnchorSlabs, roomFromCanvas, point,
+                orient: false, kSplineSelectReach, out _);
         }
 
         internal void DrawBrushHeightLabel(TrTransform roomFromCanvas, Vector3 drawingPoint, float floorHeight,

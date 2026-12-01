@@ -46,6 +46,7 @@ namespace TiltBrush
         private static bool? s_SnapToSlab;
 
         [SerializeField] private TextActionButton m_CalibrationButton;
+        [SerializeField] private TextActionButton m_ResetGridOriginButton;
         [SerializeField] private TextMeshPro m_CalibrationHint;
         [SerializeField] private TextMeshPro m_BuildPlaneHeightValue;
         [SerializeField] private TextActionButton m_SetBuildPlaneButton;
@@ -142,6 +143,7 @@ namespace TiltBrush
             PlayerPrefs.SetInt(kAnchorToGeometryPreference, value ? 1 : 0);
             PlayerPrefs.Save();
             m_AnchorToGeometryButton.SetButtonSelected(value);
+            RefreshRailDraftSupport();
         }
 
         public void ToggleOrientToGeometry()
@@ -151,6 +153,7 @@ namespace TiltBrush
             PlayerPrefs.SetInt(kOrientToGeometryPreference, value ? 1 : 0);
             PlayerPrefs.Save();
             m_OrientToGeometryButton.SetButtonSelected(value);
+            RefreshRailDraftSupport();
         }
 
         public void ToggleSnapToSlab()
@@ -160,6 +163,13 @@ namespace TiltBrush
             PlayerPrefs.SetInt(kSnapToSlabPreference, value ? 1 : 0);
             PlayerPrefs.Save();
             m_SnapToSlabButton.SetButtonSelected(value);
+            RefreshRailDraftSupport();
+        }
+
+        private static void RefreshRailDraftSupport()
+        {
+            if (SketchSurfacePanel.m_Instance?.ActiveTool is FreePaintTool drawing)
+                drawing.RefreshRailDraftSupport();
         }
 
         private void UpdateConstructionPlaneToggle()
@@ -199,6 +209,11 @@ namespace TiltBrush
 
             controls.SetGridCalibration(!controls.GridCalibrationActive);
             UpdateCalibrationControls();
+        }
+
+        public void ResetGridOriginToController()
+        {
+            SketchControlsScript.m_Instance?.ResetGridOriginToController();
         }
 
         public override void OnWidgetHide()
@@ -297,7 +312,10 @@ namespace TiltBrush
                 return;
 
             if (m_CalibrationState?.Available != available)
+            {
                 m_CalibrationButton.SetButtonAvailable(available);
+                m_ResetGridOriginButton?.SetButtonAvailable(available);
+            }
             m_CalibrationButton.SetButtonSelected(active);
             m_CalibrationLabel.text = active ? "Finish" : "Calibrate";
             m_CalibrationHint.text = active ? "Follow the arrow to the origin\nOne grip moves. Two rotate." : "";
