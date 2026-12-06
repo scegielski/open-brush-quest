@@ -39,6 +39,7 @@ namespace TiltBrush
         private ConstructionStrokeSettings? m_StartConstruction;
         private ConstructionStrokeSettings? m_EndConstruction;
         private bool m_UpdatesStrokeMetadata;
+        private bool m_PreserveCapturedBase;
 
         public ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints, BaseCommand parent = null) : base(parent)
         {
@@ -63,16 +64,17 @@ namespace TiltBrush
         internal ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints,
             SketchMemoryScript.StrokeFlags flags, float brushSize, TrTransform[] splinePoints,
             TransitionFinishSettings? finish = null, SlabDimensions? slabDimensions = null,
-            ConstructionStrokeSettings? construction = null)
+            ConstructionStrokeSettings? construction = null, bool preserveCapturedBase = true)
             : this(stroke, newControlPoints, splinePoints, stroke.m_SplineKnotCount,
-                stroke.m_OverrideColors, flags, brushSize, finish, slabDimensions, construction)
+                stroke.m_OverrideColors, flags, brushSize, finish, slabDimensions, construction, preserveCapturedBase)
         {
         }
 
         private ModifyStrokePointsCommand(Stroke stroke, PointerManager.ControlPoint[] newControlPoints,
             TrTransform[] splinePoints, int knotCount, List<Color32?> colors,
             SketchMemoryScript.StrokeFlags flags, float brushSize, TransitionFinishSettings? finish = null,
-            SlabDimensions? slabDimensions = null, ConstructionStrokeSettings? construction = null)
+            SlabDimensions? slabDimensions = null, ConstructionStrokeSettings? construction = null,
+            bool preserveCapturedBase = true)
             : this(stroke, newControlPoints)
         {
             m_UpdatesStrokeMetadata = true;
@@ -89,6 +91,7 @@ namespace TiltBrush
             m_EndSlabDimensions = slabDimensions ?? m_StartSlabDimensions;
             m_StartConstruction = construction.HasValue ? stroke.m_Construction : null;
             m_EndConstruction = construction;
+            m_PreserveCapturedBase = preserveCapturedBase;
         }
 
         public void UpdateEndPoints(PointerManager.ControlPoint[] newControlPoints)
@@ -157,7 +160,7 @@ namespace TiltBrush
 
         private void ApplyConstructionSettings(ConstructionStrokeSettings settings)
         {
-            if (!settings.HasBase && m_TargetStroke.m_Construction.HasBase)
+            if (m_PreserveCapturedBase && !settings.HasBase && m_TargetStroke.m_Construction.HasBase)
             {
                 settings.HasBase = true;
                 settings.BaseOffsetHalfInches = m_TargetStroke.m_Construction.BaseOffsetHalfInches;

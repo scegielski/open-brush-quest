@@ -87,6 +87,7 @@ namespace TiltBrush
             TransitionPassthroughInSkater = 1 << 23,
             // Zero marks a full-length piece from before the length control was introduced.
             ModularCopingLengthMask = 0x7f << 24,
+            TransitionFloorCutout = 1 << 31,
         }
 
         // NOTE: making this generic is way more trouble than it's worth

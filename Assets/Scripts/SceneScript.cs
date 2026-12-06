@@ -55,6 +55,9 @@ namespace TiltBrush
         private bool m_SavedSkaterStartDropIn;
         private AnimationEditorPlacement m_AnimationPlacement;
         private AnimationEditorPlacement m_SavedAnimationPlacement;
+        private BowlFloorCutout m_BowlFloor;
+
+        internal BowlFloorCutout BowlFloor => m_BowlFloor ??= new BowlFloorCutout(this);
 
         internal const int DefaultSceneScaleTenths = 10;
         internal const int MinSceneScaleTenths = 1;
@@ -530,6 +533,10 @@ namespace TiltBrush
             m_Lights[(int)LightMode.NoShadow].shadows = LightShadows.None;
             m_Lights[(int)LightMode.NoShadow].renderMode = LightRenderMode.ForceVertex;
         }
+
+        private void LateUpdate() => BowlFloor.Refresh();
+
+        private void OnDestroy() => m_BowlFloor?.Release();
 
         public CanvasScript AddLayerNow()
         {

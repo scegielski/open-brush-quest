@@ -98,6 +98,9 @@ namespace TiltBrush
                     m_XRayTrack.Add((renderer, i, m_RampPassthroughMaterial != null &&
                         materials[i] == m_RampPassthroughMaterial));
             }
+            // Dirt around an opening occludes both the normal skater and the X-ray silhouette.
+            if (m_BowlCollisionFloor != null && App.Scene.BowlFloor.Renderer is MeshRenderer ground)
+                m_XRayTrack.Add((ground, 0, true));
         }
 
         private void UpdateSkaterXRay()

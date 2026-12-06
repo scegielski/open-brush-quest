@@ -49,6 +49,7 @@ namespace TiltBrush
         public int StairTreads;
         public int RailRadiusHalfInches;
         public int SlabEdgeCoping;
+        public Vector3Int TranslationOffsetHalfInches;
         // SketchWriter persists these planes in canvas space.
         [NonSerialized] public Plane SurfaceBase;
         // In each array a default plane uses the build plane. Treat the arrays as immutable.

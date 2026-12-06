@@ -414,7 +414,8 @@ namespace TiltBrush
                 if (!legacy)
                 {
                     stroke.m_Flags = TransitionBrush.FlagsWithSteelDiameter(stroke.m_Flags |
-                        SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater, 13);
+                        SketchMemoryScript.StrokeFlags.TransitionPassthroughInSkater |
+                        SketchMemoryScript.StrokeFlags.TransitionFloorCutout, 13);
                     stroke.m_TransitionFinish = new TransitionFinishSettings
                     {
                         PoolRadiusHalfInches = 9,
@@ -491,6 +492,7 @@ namespace TiltBrush
                 Assert.That(loaded[0].m_SplineControlPoints == null, Is.EqualTo(legacy));
                 Assert.That(loaded[0].m_BrushGuid, Is.EqualTo(stroke.m_BrushGuid));
                 Assert.That(loaded[0].m_Flags, Is.EqualTo(stroke.m_Flags));
+                Assert.That(TransitionBrush.HasFloorCutout(loaded[0]), Is.EqualTo(closed && !legacy));
                 Assert.That(loaded[0].m_TransitionFinish, Is.EqualTo(stroke.m_TransitionFinish));
                 Assert.That(SetStrokePassthroughCommand.IsEnabled(loaded[1]), Is.True);
                 Assert.That(loaded[1].m_TransitionFinish, Is.EqualTo(default(TransitionFinishSettings)));

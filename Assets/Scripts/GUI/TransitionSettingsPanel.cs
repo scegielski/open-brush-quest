@@ -29,6 +29,7 @@ namespace TiltBrush
         [SerializeField] private TextActionButton m_MaterialsButton;
         [SerializeField] private TextActionButton m_AutoOrientButton;
         [SerializeField] private TextActionButton m_PassthroughButton;
+        [SerializeField] private TextActionButton m_FloorCutoutButton;
         [SerializeField] private TextActionButton[] m_CopingOptions;
         [SerializeField] private TextActionButton[] m_TileOptions;
         [SerializeField] private TextActionButton[] m_DeckOptions;
@@ -37,8 +38,9 @@ namespace TiltBrush
 
         private FreePaintTool.TransitionSettings? m_DisplayedSettings;
         private (bool Available, bool Enabled)? m_DisplayedPassthrough;
+        private bool? m_DisplayedFloorCutout;
         private (BrushDescriptor Brush, bool Selected)? m_DisplayedBrush;
-        private (Content Content, bool MaterialsPage, CopingKind Coping, bool Tile)? m_Layout;
+        private (Content Content, bool MaterialsPage, CopingKind Coping, bool Tile, bool FloorCutout)? m_Layout;
         private float m_DisplayedMeasuredSize = float.NaN;
         private (int Width, int Grid, int Edges, bool Selected)? m_DisplayedSlab;
         private (int Width, int Detail, bool Selected)? m_DisplayedObstacle;
@@ -278,6 +280,12 @@ namespace TiltBrush
             UpdateReadouts();
         }
 
+        public void ToggleFloorCutout()
+        {
+            ActiveTool?.ToggleTransitionFloorCutout();
+            UpdateReadouts();
+        }
+
         public void CycleSlabEdge(int edge)
         {
             if (MultiplayerManager.m_Instance.IsViewOnly)
@@ -306,6 +314,11 @@ namespace TiltBrush
                 m_PassthroughButton.SetButtonSelected(passthrough.Enabled);
                 m_DisplayedPassthrough = passthrough;
             }
+
+            bool? floorCutout = tool != null && tool.TryGetTransitionFloorCutout(out bool cutoutEnabled)
+                ? cutoutEnabled : null;
+            bool cutoutChanged = m_DisplayedFloorCutout != floorCutout;
+            m_DisplayedFloorCutout = floorCutout;
 
             var slabTool = SlabSettingsTool;
             if (slabTool != null && slabTool.TryGetSlabSettings(out var slab, out bool selected))
@@ -395,6 +408,8 @@ namespace TiltBrush
                 m_MaterialsPage = false;
             bool tile = HasTile(settings);
             bool layoutChanged = ApplyLayout(content, settings.Options.Coping, tile);
+            if (m_FloorCutoutButton.gameObject.activeSelf && (layoutChanged || cutoutChanged))
+                m_FloorCutoutButton.SetButtonSelected(floorCutout == true);
 
             var previous = m_DisplayedSettings;
             if (layoutChanged || previous?.IsSelection != settings.IsSelection)
@@ -482,7 +497,8 @@ namespace TiltBrush
 
         private bool ApplyLayout(Content content, CopingKind coping = CopingKind.None, bool tile = false)
         {
-            var layout = (content, m_MaterialsPage, coping, tile);
+            bool showCutout = content == Content.Transition && !m_MaterialsPage && m_DisplayedFloorCutout.HasValue;
+            var layout = (content, m_MaterialsPage, coping, tile, showCutout);
             if (m_Layout == layout)
                 return false;
             m_Layout = layout;
@@ -514,13 +530,28 @@ namespace TiltBrush
             m_TileColorControls.gameObject.SetActive(tileSettings);
 
             bool hasMaterials = ramp && (coping != CopingKind.None || tile);
-            bool compact = mainRamp && hasMaterials;
-            float buttonOffset = compact ? 1.05f : 0.86f;
-            float buttonWidth = compact ? 0.96f : 1.45f;
-            PlaceFooterButton(m_AutoOrientButton, -buttonOffset, buttonWidth);
-            PlaceFooterButton(m_PassthroughButton,
-                compact ? 0f : mainRamp ? buttonOffset : hasMaterials ? -buttonOffset : 0f, buttonWidth);
-            PlaceFooterButton(m_MaterialsButton, buttonOffset, buttonWidth);
+            m_FloorCutoutButton.gameObject.SetActive(showCutout);
+            if (showCutout)
+            {
+                // The selected loop adds one button to the footer.
+                float spacing = hasMaterials ? 0.88f : 1.05f;
+                float first = hasMaterials ? -1.5f * spacing : -spacing;
+                float width = hasMaterials ? 0.90f : 0.96f;
+                PlaceFooterButton(m_AutoOrientButton, first, width);
+                PlaceFooterButton(m_PassthroughButton, first + spacing, width);
+                PlaceFooterButton(m_FloorCutoutButton, first + 2f * spacing, width);
+                PlaceFooterButton(m_MaterialsButton, first + 3f * spacing, width);
+            }
+            else
+            {
+                bool compact = mainRamp && hasMaterials;
+                float buttonOffset = compact ? 1.05f : 0.86f;
+                float buttonWidth = compact ? 0.96f : 1.45f;
+                PlaceFooterButton(m_AutoOrientButton, -buttonOffset, buttonWidth);
+                PlaceFooterButton(m_PassthroughButton,
+                    compact ? 0f : mainRamp ? buttonOffset : hasMaterials ? -buttonOffset : 0f, buttonWidth);
+                PlaceFooterButton(m_MaterialsButton, buttonOffset, buttonWidth);
+            }
             m_PassthroughButton.gameObject.SetActive(content != Content.Empty);
             string materialsButtonLabel = m_MaterialsPage ? "Back" : "Materials";
             m_MaterialsButton.m_ButtonLabel = materialsButtonLabel;

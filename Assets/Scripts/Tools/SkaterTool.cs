@@ -27,6 +27,8 @@ namespace TiltBrush
         private bool m_LeftGripHeld;
         private bool m_RightGripHeld;
         private float m_FloorY;
+        private MeshCollider m_BowlCollisionFloor;
+        private Mesh m_BowlCollisionMesh;
         private static int s_PhysicsSceneId;
         private Scene m_SkateScene;
         private PhysicsScene m_SkatePhysics;
@@ -145,6 +147,10 @@ namespace TiltBrush
                     m_Simulation.SetActive(false);
                 SceneManager.UnloadSceneAsync(m_SkateScene);
             }
+            if (m_BowlCollisionMesh != null)
+                Destroy(m_BowlCollisionMesh);
+            m_BowlCollisionMesh = null;
+            m_BowlCollisionFloor = null;
             if (m_WheelMaterial != null)
                 Destroy(m_WheelMaterial);
             m_Simulation = null;
@@ -407,7 +413,8 @@ namespace TiltBrush
                 return;
             }
             const float surfacePadding = 0.01f;
-            float minimumY = m_FloorY + (0.09f + surfacePadding) * RideMeter;
+            float minimumY = IsOverBowlOpening(position) ? float.NegativeInfinity :
+                m_FloorY + (0.09f + surfacePadding) * RideMeter;
             Vector3 probe = position + Vector3.up * (0.35f * RideMeter);
             if (TryGround(probe, 0.6f * RideMeter, out var surface))
                 minimumY = Mathf.Max(minimumY, surface.point.y + WheelRadius /
@@ -505,12 +512,12 @@ namespace TiltBrush
 
         private void AddTrack(float floorY)
         {
-            var floorObject = new GameObject("Calibrated floor collision");
-            floorObject.transform.SetParent(m_Simulation.transform);
-            floorObject.transform.position = new Vector3(m_Spawn.x, floorY - 0.1f * kMeter, m_Spawn.z);
-            var floor = floorObject.AddComponent<BoxCollider>();
-            floor.size = new Vector3(160f, 0.2f, 160f) * kMeter;
-            m_Track.Add(floor);
+            var cutout = App.Scene.BowlFloor;
+            cutout.Refresh(immediate: true);
+            if (cutout.Mesh is Mesh floorMesh && floorMesh.vertexCount > 0)
+                AddBowlCollisionFloor(floorMesh, TrTransform.FromTransform(cutout.Transform));
+            else
+                AddFlatFloor(floorY);
 
             var colliders = new Dictionary<MeshFilter, MeshCollider>();
             foreach (var canvas in App.Scene.AllCanvases)
@@ -568,6 +575,40 @@ namespace TiltBrush
                     }
                 }
             }
+        }
+
+        private void AddFlatFloor(float floorY)
+        {
+            var floorObject = new GameObject("Calibrated floor collision");
+            floorObject.transform.SetParent(m_Simulation.transform);
+            floorObject.transform.position = new Vector3(m_Spawn.x, floorY - 0.1f * kMeter, m_Spawn.z);
+            float width = 2f * BowlFloorCutout.HalfExtentMeters;
+            var floor = floorObject.AddComponent<BoxCollider>();
+            floor.size = new Vector3(width, 0.2f, width) * kMeter;
+            m_Track.Add(floor);
+        }
+
+        private void AddBowlCollisionFloor(Mesh floorMesh, TrTransform pose)
+        {
+            var floorObject = new GameObject("Calibrated floor collision with bowl openings");
+            floorObject.transform.SetParent(m_Simulation.transform, false);
+            floorObject.transform.SetPositionAndRotation(pose.translation, pose.rotation);
+            floorObject.transform.localScale = Vector3.one * pose.scale;
+            // The editing view can regenerate its mesh independently of this physics session.
+            m_BowlCollisionMesh = Instantiate(floorMesh);
+            m_BowlCollisionFloor = floorObject.AddComponent<MeshCollider>();
+            m_BowlCollisionFloor.sharedMesh = m_BowlCollisionMesh;
+            m_Track.Add(m_BowlCollisionFloor);
+        }
+
+        private bool IsOverBowlOpening(Vector3 position)
+        {
+            if (m_BowlCollisionFloor == null)
+                return false;
+            var bounds = m_BowlCollisionFloor.bounds;
+            var floorPoint = new Vector3(position.x, bounds.center.y, position.z);
+            return bounds.Contains(floorPoint) &&
+                !m_BowlCollisionFloor.Raycast(new Ray(floorPoint + Vector3.up * kMeter, Vector3.down), out _, 2f * kMeter);
         }
 
         private void IncludeShadowTrackBounds(Bounds localBounds, Transform meshTransform)

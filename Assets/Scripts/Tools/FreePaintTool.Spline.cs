@@ -1742,13 +1742,15 @@ namespace TiltBrush
             m_SplineMemory.PerformAndRecordCommand(new ModifySlabSculptCommand(m_EditableSpline, null));
         }
 
+        private bool CanEditSplineProperties =>
+            m_SplineCanvas != null && m_SplineCanvas == App.ActiveCanvas &&
+            UsesSplinePreview && App.Instance.IsInStateThatAllowsPainting() && !MultiplayerManager.m_Instance.IsViewOnly;
+
         internal bool TryGetBrushPassthrough(out bool enabled, out bool isSelection)
         {
             isSelection = m_EditableSpline != null;
             enabled = isSelection ? SetStrokePassthroughCommand.IsEnabled(m_EditableSpline) : m_DraftBrushPassthrough;
-            return m_SplineCanvas != null && m_SplineCanvas == App.ActiveCanvas &&
-                UsesSplinePreview && App.Instance.IsInStateThatAllowsPainting() && SplineBrush != null &&
-                !BrushCatalog.IsSkaterStartBrush(SplineBrush) && !MultiplayerManager.m_Instance.IsViewOnly;
+            return CanEditSplineProperties && SplineBrush != null && !BrushCatalog.IsSkaterStartBrush(SplineBrush);
         }
 
         internal void SetBrushPassthrough(bool enabled)
@@ -1763,6 +1765,29 @@ namespace TiltBrush
                 m_SplineMemory.PerformAndRecordCommand(new SetStrokePassthroughCommand(m_EditableSpline, enabled));
             else
                 m_DraftBrushPassthrough = enabled;
+        }
+
+        internal bool TryGetTransitionFloorCutout(out bool enabled)
+        {
+            var stroke = m_EditableSpline;
+            enabled = false;
+            if (stroke == null || !TransitionBrush.IsTransition(m_SplineEditBrush) ||
+                !SplineCurve.IsClosed(stroke) || !CanEditSplineProperties)
+                return false;
+
+            enabled = TransitionBrush.HasFloorCutout(stroke);
+            return true;
+        }
+
+        internal void ToggleTransitionFloorCutout()
+        {
+            RefreshEditableSpline();
+            if (!TryGetTransitionFloorCutout(out bool enabled))
+                return;
+
+            PauseSplineInput();
+            EatInput();
+            m_SplineMemory.PerformAndRecordCommand(new SetTransitionFloorCutoutCommand(m_EditableSpline, !enabled));
         }
 
         internal bool TryGetTransitionSettings(out TransitionSettings settings)

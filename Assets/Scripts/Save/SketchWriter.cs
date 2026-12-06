@@ -89,6 +89,7 @@ namespace TiltBrush
             SurfaceBase = 1 << 22, // Canvas-space plane for a transition built on existing geometry
             SampleSurfaceBases = 1 << 23, // Canvas-space construction planes for baked transition samples
             KnotSurfaceBases = 1 << 24, // Canvas-space construction planes for authored spline knots
+            TranslationOffset = 1 << 25, // Signed XYZ authoring offset in half-inch steps
         }
 
         [Flags]
@@ -432,6 +433,26 @@ namespace TiltBrush
         private const int kSurfaceBaseBytes = 4 * sizeof(float);
         private const int kMaxSampleSurfaceBases = 1 + SplineCurve.MaxKnots * SplineCurve.SamplesPerSegment;
 
+        private const int kTranslationOffsetBytes = 3 * sizeof(int);
+
+        private static void WriteTranslationOffset(SketchBinaryWriter writer, Vector3Int offset)
+        {
+            writer.UInt32(kTranslationOffsetBytes);
+            writer.Int32(offset.x);
+            writer.Int32(offset.y);
+            writer.Int32(offset.z);
+        }
+
+        private static bool ReadTranslationOffset(SketchBinaryReader reader, StrokeData stroke)
+        {
+            uint bytes = reader.UInt32();
+            if (bytes != kTranslationOffsetBytes)
+                return reader.Skip(bytes);
+            stroke.m_Construction.TranslationOffsetHalfInches = new Vector3Int(
+                reader.Int32(), reader.Int32(), reader.Int32());
+            return true;
+        }
+
         private static void WritePlane(SketchBinaryWriter writer, Plane plane)
         {
             writer.Vec3(plane.normal);
@@ -761,6 +782,8 @@ namespace TiltBrush
                 if (stroke.m_SlabDimensions.ThicknessHalfInches > 0) { strokeExtensionMask |= StrokeExtension.SlabThickness; }
                 if (stroke.m_Construction.HasOverrides) { strokeExtensionMask |= StrokeExtension.Construction; }
                 if (stroke.m_Construction.HasSurfaceBase) { strokeExtensionMask |= StrokeExtension.SurfaceBase; }
+                if (stroke.m_Construction.TranslationOffsetHalfInches != Vector3Int.zero)
+                    strokeExtensionMask |= StrokeExtension.TranslationOffset;
                 if (HasSampleSurfaceBaseExtension(stroke)) { strokeExtensionMask |= StrokeExtension.SampleSurfaceBases; }
                 if (stroke.m_OverrideColors != null) { strokeExtensionMask |= StrokeExtension.ControlPointColors; }
                 uint symmetryGroupId = symmetryTable?.GetGroupId(stroke) ?? 0;
@@ -870,6 +893,8 @@ namespace TiltBrush
                     WriteSurfaceBases(writer, stroke.m_Construction.SampleSurfaceBases);
                 if ((strokeExtensionMask & StrokeExtension.KnotSurfaceBases) != 0)
                     WriteSurfaceBases(writer, stroke.m_Construction.KnotSurfaceBases);
+                if ((strokeExtensionMask & StrokeExtension.TranslationOffset) != 0)
+                    WriteTranslationOffset(writer, stroke.m_Construction.TranslationOffsetHalfInches);
 
                 // Control points
                 writer.Int32(stroke.m_ControlPoints.Length);
@@ -940,6 +965,8 @@ namespace TiltBrush
                 if (stroke.m_SlabDimensions.ThicknessHalfInches > 0) { strokeExtensionMask |= StrokeExtension.SlabThickness; }
                 if (stroke.m_Construction.HasOverrides) { strokeExtensionMask |= StrokeExtension.Construction; }
                 if (stroke.m_Construction.HasSurfaceBase) { strokeExtensionMask |= StrokeExtension.SurfaceBase; }
+                if (stroke.m_Construction.TranslationOffsetHalfInches != Vector3Int.zero)
+                    strokeExtensionMask |= StrokeExtension.TranslationOffset;
                 if (HasSampleSurfaceBaseExtension(stroke)) { strokeExtensionMask |= StrokeExtension.SampleSurfaceBases; }
                 if (stroke.m_OverrideColors != null) { strokeExtensionMask |= StrokeExtension.ControlPointColors; }
                 uint symmetryGroupId = symmetryTable?.GetGroupId(stroke) ?? 0;
@@ -1049,6 +1076,8 @@ namespace TiltBrush
                     WriteSurfaceBases(writer, stroke.m_Construction.SampleSurfaceBases);
                 if ((strokeExtensionMask & StrokeExtension.KnotSurfaceBases) != 0)
                     WriteSurfaceBases(writer, stroke.m_Construction.KnotSurfaceBases);
+                if ((strokeExtensionMask & StrokeExtension.TranslationOffset) != 0)
+                    WriteTranslationOffset(writer, stroke.m_Construction.TranslationOffsetHalfInches);
 
                 // Control points
                 writer.Int32(stroke.m_ControlPoints.Length);
@@ -1330,6 +1359,10 @@ namespace TiltBrush
                             if (!ReadSurfaceBases(reader, SplineCurve.MaxKnots, out stroke.m_Construction.KnotSurfaceBases))
                                 return null;
                             break;
+                        case StrokeExtension.TranslationOffset:
+                            if (!ReadTranslationOffset(reader, stroke))
+                                return null;
+                            break;
                         default:
                             {
                                 // Skip unknown extension.
@@ -1592,6 +1625,10 @@ namespace TiltBrush
                             break;
                         case StrokeExtension.KnotSurfaceBases:
                             if (!ReadSurfaceBases(reader, SplineCurve.MaxKnots, out stroke.m_Construction.KnotSurfaceBases))
+                                return null;
+                            break;
+                        case StrokeExtension.TranslationOffset:
+                            if (!ReadTranslationOffset(reader, stroke))
                                 return null;
                             break;
                         default:

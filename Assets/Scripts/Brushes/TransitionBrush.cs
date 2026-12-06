@@ -190,6 +190,10 @@ namespace TiltBrush
 
         internal static bool IsTransition(BrushDescriptor brush) => IsTransition(StyleFor(brush));
 
+        internal static bool HasFloorCutout(StrokeData stroke) =>
+            stroke != null && (stroke.m_Flags & StrokeFlags.TransitionFloorCutout) != 0 &&
+            SplineCurve.IsClosed(stroke);
+
         internal static bool IsStandaloneSteelCoping(BrushDescriptor brush) => StyleFor(brush) == SweepStyle.SteelCoping;
 
         internal static bool IsStandalonePoolCoping(BrushDescriptor brush) => StyleFor(brush) == SweepStyle.PoolCoping;

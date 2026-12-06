@@ -17,6 +17,48 @@ namespace TiltBrush
         private const float kMeter = App.METERS_TO_UNITS;
 
         [UnityTest]
+        public IEnumerator SkaterFallsThroughBowlOpeningWhileSurroundingFloorSupportsTheBoard()
+        {
+            yield return new EnterPlayMode();
+            using (var course = new Course())
+            {
+                Vector3 center = new Vector3(4f, 0f, 0f) * course.Meter;
+                float halfWidth = 1f * course.Meter;
+                var cutout = BowlFloorMesh.Create(center, 5f * course.Meter, new[]
+                {
+                    new[]
+                    {
+                        new Vector2(center.x - halfWidth, -halfWidth),
+                        new Vector2(center.x + halfWidth, -halfWidth),
+                        new Vector2(center.x + halfWidth, halfWidth),
+                        new Vector2(center.x - halfWidth, halfWidth),
+                    },
+                });
+                course.Set("m_Simulation", course.Body.transform.parent.gameObject);
+                course.Invoke("AddBowlCollisionFloor", cutout, TrTransform.T(center));
+                Object.Destroy(cutout);
+                Physics.SyncTransforms();
+
+                Vector3 outside = center + Vector3.right * (2f * course.Meter);
+                course.Body.position = outside + Vector3.up * (0.3f * course.Meter);
+                course.Invoke("Drop");
+                course.Step(20);
+                Assert.That(course.Body.position.y, Is.GreaterThan(0f));
+                Assert.That((bool)course.Invoke("IsOverBowlOpening", outside), Is.False);
+
+                course.Body.isKinematic = true;
+                course.Body.position = center - Vector3.up * (0.05f * course.Meter);
+                course.Invoke("Drop");
+                Assert.That(course.Body.position.y, Is.LessThan(0f), "Releasing inside the opening must not clamp to grade.");
+                course.Step(25);
+                Assert.That(course.Body.position.y, Is.LessThan(-0.30f * course.Meter));
+                Assert.That(course.Body.linearVelocity.y, Is.LessThan(0f));
+                Object.Destroy((Mesh)course.Get("m_BowlCollisionMesh"));
+            }
+            yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
         public IEnumerator CopingStartWaitsForPushThenDropsDownTheTransition()
         {
             yield return new EnterPlayMode();

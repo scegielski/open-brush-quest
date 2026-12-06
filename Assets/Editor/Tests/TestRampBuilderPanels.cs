@@ -439,6 +439,7 @@ namespace TiltBrush
                 var panel = Object.Instantiate(prefab, parent.transform).GetComponent<TransitionSettingsPanel>();
                 var serialized = new SerializedObject(panel);
                 var button = (TextActionButton)serialized.FindProperty("m_PassthroughButton").objectReferenceValue;
+                var cutout = (TextActionButton)serialized.FindProperty("m_FloorCutoutButton").objectReferenceValue;
                 var materials = (TextActionButton)serialized.FindProperty("m_MaterialsButton").objectReferenceValue;
                 var autoOrient = (TextActionButton)serialized.FindProperty("m_AutoOrientButton").objectReferenceValue;
                 var rampControls = (Transform)serialized.FindProperty("m_RampControls").objectReferenceValue;
@@ -446,6 +447,7 @@ namespace TiltBrush
                 const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
                 var applyLayout = typeof(TransitionSettingsPanel).GetMethod("ApplyLayout", instance);
                 var materialsPage = typeof(TransitionSettingsPanel).GetField("m_MaterialsPage", instance);
+                var displayedCutout = typeof(TransitionSettingsPanel).GetField("m_DisplayedFloorCutout", instance);
 
                 void Layout(string name, int kind = 0, bool glazed = false) =>
                     applyLayout.Invoke(panel, new[] { System.Enum.Parse(content, name), (TransitionBrush.CopingKind)kind, (object)glazed });
@@ -453,14 +455,22 @@ namespace TiltBrush
                 Assert.That(button.transform.IsChildOf(rampControls), Is.False);
                 Layout("Transition", coping, tile);
                 Assert.That(button.gameObject.activeSelf, Is.True);
+                Assert.That(cutout.gameObject.activeSelf, Is.False);
                 Assert.That(autoOrient.transform.localPosition.x, Is.LessThan(button.transform.localPosition.x));
+
+                displayedCutout.SetValue(panel, false);
+                Layout("Transition", coping, tile);
+                Assert.That(cutout.gameObject.activeSelf, Is.True);
+                Assert.That(cutout.transform.localPosition.x, Is.GreaterThan(button.transform.localPosition.x));
 
                 if (coping != 0 || tile)
                 {
+                    Assert.That(materials.transform.localPosition.x, Is.GreaterThan(cutout.transform.localPosition.x));
                     Assert.That(materials.transform.localPosition.x, Is.GreaterThan(button.transform.localPosition.x));
                     materialsPage.SetValue(panel, true);
                     Layout("Transition", coping, tile);
                     Assert.That(button.gameObject.activeSelf, Is.True);
+                    Assert.That(cutout.gameObject.activeSelf, Is.False);
                     Assert.That(rampControls.gameObject.activeSelf, Is.False);
                     Assert.That(button.transform.localPosition.x, Is.LessThan(materials.transform.localPosition.x));
                     materialsPage.SetValue(panel, false);
@@ -471,6 +481,7 @@ namespace TiltBrush
                 {
                     Layout(name);
                     Assert.That(button.gameObject.activeSelf, Is.True, name);
+                    Assert.That(cutout.gameObject.activeSelf, Is.False, name);
                     Assert.That(button.transform.localPosition.x, Is.Zero, name);
                 }
 
@@ -493,6 +504,14 @@ namespace TiltBrush
             Assert.That(button.m_ButtonLabel, Is.EqualTo("Passthrough"));
             var action = new SerializedObject(button).FindProperty("m_Action.m_PersistentCalls.m_Calls").GetArrayElementAtIndex(0);
             Assert.That(action.FindPropertyRelative("m_MethodName").stringValue, Is.EqualTo("ToggleRampPassthrough"));
+
+            var cutout = (TextActionButton)new SerializedObject(panel).FindProperty("m_FloorCutoutButton").objectReferenceValue;
+            Assert.That(cutout.m_ButtonLabel, Is.EqualTo("Floor Cutout"));
+            var cutoutAction = new SerializedObject(cutout).FindProperty("m_Action.m_PersistentCalls.m_Calls")
+                .GetArrayElementAtIndex(0);
+            Assert.That(cutoutAction.FindPropertyRelative("m_MethodName").stringValue,
+                Is.EqualTo(nameof(TransitionSettingsPanel.ToggleFloorCutout)));
+            Assert.That(cutoutAction.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
 
             var modularPanel = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/ModularCopingPanel.prefab")
                 .GetComponent<ModularCopingPanel>();
