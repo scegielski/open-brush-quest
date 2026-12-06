@@ -2113,6 +2113,42 @@ namespace TiltBrush
                 m_GrabWand.eatInput = InputManager.Wand.GetControllerGrip();
             }
 
+            if (animationPanelOnly && m_PanelManager.VisibleAnimationWindow is PanelWidget animation &&
+                m_CurrentInputState == InputState.Standard && !GridCalibrationActive && !BuildPlanePlacementActive &&
+                App.Instance.IsInStateThatAllowsAnyGrabbing())
+            {
+                var panel = (AnimationEditorPanel)animation.PanelSibling;
+                var input = InputManager.m_Instance;
+                bool brushInRange = InputManager.Brush.IsTrackedObjectValid &&
+                    panel.CanGripFrom(input.GetBrushControllerAttachPoint());
+                bool wandInRange = InputManager.Wand.IsTrackedObjectValid &&
+                    panel.CanGripFrom(input.GetWandControllerAttachPoint());
+                if (brushInRange)
+                {
+                    m_PotentialGrabWidgetBrush = animation;
+                    m_PotentialGrabWidgetBrushValid = true;
+                }
+                if (wandInRange)
+                {
+                    m_PotentialGrabWidgetWand = animation;
+                    m_PotentialGrabWidgetWandValid = true;
+                }
+
+                m_ControllerGrabVisuals.BrushInWidgetRange = brushInRange;
+                m_ControllerGrabVisuals.WandInWidgetRange = wandInRange;
+                if (brushInRange && !m_GrabBrush.eatInput && InputManager.Brush.GetControllerGrip())
+                {
+                    m_CurrentGrabWidget = animation;
+                    UpdateGrab_NoneToOne(InputManager.ControllerName.Brush);
+                }
+                else if (wandInRange && !m_GrabWand.eatInput && InputManager.Wand.GetControllerGrip())
+                {
+                    m_CurrentGrabWidget = animation;
+                    UpdateGrab_NoneToOne(InputManager.ControllerName.Wand);
+                }
+                return;
+            }
+
             bool bShouldClearWandInside = false;
             if (m_CurrentInputState == InputState.Standard && bWidgetManipOK)
             {
@@ -2646,7 +2682,8 @@ namespace TiltBrush
             PointerManager.m_Instance.AllowPointerPreviewLine(false);
             PointerManager.m_Instance.RequestPointerRendering(false);
             m_SketchSurfacePanel.RequestHideActiveTool(true);
-            if (m_GrabWidgetOneHandInfo.m_Name == InputManager.ControllerName.Wand)
+            if (m_GrabWidgetOneHandInfo.m_Name == InputManager.ControllerName.Wand &&
+                m_CurrentGrabWidget is not PanelWidget { IsAnimationEditorWindow: true })
             {
                 RequestPanelsVisibility(false);
             }
@@ -3648,6 +3685,22 @@ namespace TiltBrush
 
                         if (aAllPanels[i].m_Panel.gameObject.activeSelf && aAllPanels[i].m_Panel.IsAvailable())
                         {
+                            // The floating editor uses its own reach and the actual controller hit.
+                            // Its center can be outside the head cone while an edge is in view.
+                            if (hasController && aAllPanels[i].m_Panel is AnimationEditorPanel animationPanel)
+                            {
+                                if (animationPanel.RaycastController(m_GazeControllerRay, out rHitInfo) &&
+                                    rHitInfo.distance < fNearestWidget)
+                                {
+                                    m_GazeResults[i].m_WithinView = true;
+                                    m_GazeResults[i].m_ControllerDistance = rHitInfo.distance;
+                                    m_GazeResults[i].m_ControllerPosition = rHitInfo.point;
+                                    m_GazeResults[i].m_HitWithController = true;
+                                    panelsHit++;
+                                }
+                                continue;
+                            }
+
                             //make sure this b-snap is in view
                             Vector3 vToPanel = aAllPanels[i].m_Panel.transform.position - m_CurrentGazeRay.origin;
                             vToPanel.Normalize();
@@ -3707,7 +3760,8 @@ namespace TiltBrush
                     // Check if previous panel still pointed to.
                     if (panelsHit == 0)
                     {
-                        if (iPrevGazeObject != -1)
+                        if (iPrevGazeObject != -1 &&
+                            !(aAllPanels[iPrevGazeObject].m_Panel is AnimationEditorPanel))
                         {
                             // Don't allow any panel to hold focus if it's facing away from the user.
                             Vector3 vToPanel = aAllPanels[iPrevGazeObject].m_Panel.transform.position -
@@ -6223,6 +6277,7 @@ namespace TiltBrush
                 App.Scene.ConstructionPlaneOffsetHalfInches != 0 || App.Scene.HasConstructionPlaneEdits ||
                 App.Scene.SceneScaleTenths != SceneScript.DefaultSceneScaleTenths || App.Scene.HasSceneScaleEdits ||
                 App.Scene.SkaterStartPose.HasValue || App.Scene.HasSkaterStartEdits ||
+                App.Scene.AnimationPlacement.HasValue || App.Scene.HasAnimationPlacementEdits ||
                 SceneSettings.m_Instance.EnvironmentChanged ||
                 LightsControlScript.m_Instance.LightsChanged ||
                 m_WidgetManager.ModelWidgets.Any(w => w.gameObject.activeSelf) ||

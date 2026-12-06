@@ -91,6 +91,7 @@ namespace TiltBrush
             }
             float boardDistance = closest.NearestDistance(board);
             closest.Sample(boardDistance, out var boardTangent);
+            RecordCopingEntry(velocity.magnitude / RideMeter, velocity, boardTangent);
             BeginGrind(CopingMove.FiftyFifty, closest, boardDistance, boardTangent, velocity, closestInward,
                 rollOn: true);
             m_RecentDeckTime = 0f;

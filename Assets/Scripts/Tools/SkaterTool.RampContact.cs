@@ -19,6 +19,7 @@ namespace TiltBrush
         private float m_RideContactGrace;
         private float m_UnsupportedLandingTime;
         private float m_RimHangTime;
+        private float m_RimRecoveryCooldown;
         private bool m_LastRideWasGrounded;
         private Quaternion? m_NaturalAirRotation;
 
@@ -150,11 +151,6 @@ namespace TiltBrush
                 return false;
             }
 
-            m_RimHangTime += dt;
-            if (m_RimHangTime < 0.24f)
-                return false;
-            m_RimHangTime = 0f;
-
             // At the edge of a deck the wider rider collider can rest on the coping even
             // when the wheel sphere has no support. Find that contact before moving the board.
             Vector3 position = m_Body.position;
@@ -162,6 +158,7 @@ namespace TiltBrush
             float best = 0.55f * 0.55f * meter * meter;
             Vector3 landingInward = Vector3.zero;
             RaycastHit landing = default;
+            bool blocked = false;
             int overlaps = -1;
             foreach (var rim in m_RampLips)
             {
@@ -194,6 +191,7 @@ namespace TiltBrush
                     Mathf.Abs(contact.point.y - lip.y) <= 0.07f * meter;
                 if (!torsoContact && !wheelOnCoping)
                     continue;
+                blocked = true;
 
                 if (!TryRampFaceBelowLip(rim, distance, out var face))
                     continue;
@@ -201,8 +199,14 @@ namespace TiltBrush
                 landing = face;
                 landingInward = inward;
             }
-            if (landingInward == Vector3.zero)
+            m_RimHangTime = blocked ? m_RimHangTime + dt : 0f;
+            if (m_RimHangTime < 0.24f)
                 return false;
+            m_RimHangTime = 0f;
+
+            if (landingInward == Vector3.zero || m_RimRecoveryCooldown > 0f)
+                return StartSlam(velocity);
+            m_RimRecoveryCooldown = 0.85f;
 
             Vector3 normal = landing.normal;
             Vector3 downhill = DropInForward(landingInward, normal);
@@ -263,10 +267,11 @@ namespace TiltBrush
                 m_RiderBox.transform.rotation = rotation;
         }
 
-        private bool HasRiderClearance(Vector3 board, Quaternion rotation)
+        private bool HasRiderClearance(Vector3 board, Quaternion rotation, float tolerance = 0f)
         {
             int count = m_SkatePhysics.OverlapBox(board + rotation * (kRiderBoxCenter * RideMeter),
-                kRiderBoxHalfSize * RideMeter, m_ClearanceHits, rotation, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+                kRiderBoxHalfSize * RideMeter + Vector3.one * tolerance, m_ClearanceHits, rotation,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < count; ++i)
             {
                 if (m_Track.Contains(m_ClearanceHits[i]))

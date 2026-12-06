@@ -261,6 +261,13 @@ namespace TiltBrush
             return outXf_GS;
         }
 
+        public override void RecordAndSetPosRot(TrTransform inputXf)
+        {
+            base.RecordAndSetPosRot(inputXf);
+            if (m_PanelSibling is AnimationEditorPanel animation)
+                animation.StorePlacement(GetSignedWidgetSize());
+        }
+
         protected override void OnUserBeginInteracting()
         {
             base.OnUserBeginInteracting();

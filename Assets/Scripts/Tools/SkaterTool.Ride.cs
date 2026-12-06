@@ -8,28 +8,59 @@ namespace TiltBrush
 {
     internal sealed partial class SkaterTool
     {
-        internal enum CopingMove { None, Grind, Air, AxleStall, RockAndRoll, Boardslide, FiftyFifty, SlashGrind }
+        internal enum CopingMove
+        {
+            None, Grind, Air, AxleStall, RockToFakie, TailStall, Boardslide, FiftyFifty, SlashGrind
+        }
+
+        internal enum CopingSpeed { Slow, Medium, Fast }
+
+        private const float kShallowCopingAlignment = 0.70710578f;
+        private const float kHeadOnCopingAlignment = 0.258819f; // Cosine of 75 degrees.
+
+        internal static CopingSpeed GetCopingSpeed(float metersPerSecond) =>
+            metersPerSecond <= 1.4f ? CopingSpeed.Slow : metersPerSecond < 3.2f ? CopingSpeed.Medium : CopingSpeed.Fast;
 
         internal static CopingMove SelectCopingMove(Vector3 travel, Vector3 railTangent, float speedMeters,
-            bool wantsFiftyFifty = false)
+            bool wantsFiftyFifty = false, bool fakie = false, bool standalone = false)
         {
             travel = Vector3.ProjectOnPlane(travel, Vector3.up);
             railTangent = Vector3.ProjectOnPlane(railTangent, Vector3.up);
-            if (travel.sqrMagnitude < 0.00001f || railTangent.sqrMagnitude < 0.00001f)
+            if (railTangent.sqrMagnitude < 0.00001f)
                 return CopingMove.None;
 
-            bool shallow = IsShallowCopingApproach(travel, railTangent);
+            float alignment = CopingAlignment(travel, railTangent);
+            bool shallow = alignment >= kShallowCopingAlignment;
             if (wantsFiftyFifty && shallow && speedMeters >= 0.65f)
                 return CopingMove.FiftyFifty;
-            if (speedMeters <= 1.4f)
-                return shallow ? CopingMove.AxleStall : CopingMove.RockAndRoll;
-            if (speedMeters < 3.2f)
+            var speed = GetCopingSpeed(speedMeters);
+            bool hasApproach = travel.sqrMagnitude >= 0.00001f;
+            bool headOn = hasApproach && alignment < kHeadOnCopingAlignment;
+            if (!standalone && (speed == CopingSpeed.Slow || (speed == CopingSpeed.Medium && headOn)))
+                return fakie ? CopingMove.TailStall : CopingMove.RockToFakie;
+            if (!hasApproach)
+                return CopingMove.None;
+            if (speed == CopingSpeed.Slow)
+                return shallow ? CopingMove.AxleStall : CopingMove.Grind;
+            if (speed == CopingSpeed.Medium)
                 return shallow ? CopingMove.SlashGrind : CopingMove.Boardslide;
             return shallow ? CopingMove.SlashGrind : CopingMove.Air;
         }
 
         private static bool IsShallowCopingApproach(Vector3 travel, Vector3 tangent) =>
-            Mathf.Abs(Vector3.Dot(travel.normalized, tangent.normalized)) >= 0.70710578f;
+            CopingAlignment(travel, tangent) >= kShallowCopingAlignment;
+
+        private static float CopingAlignment(Vector3 travel, Vector3 tangent) =>
+            Mathf.Abs(Vector3.Dot(travel.normalized, tangent.normalized));
+
+        internal static float CopingApproachAngle(Vector3 travel, Vector3 tangent)
+        {
+            travel = Vector3.ProjectOnPlane(travel, Vector3.up);
+            tangent = Vector3.ProjectOnPlane(tangent, Vector3.up);
+            if (travel.sqrMagnitude < 0.00001f || tangent.sqrMagnitude < 0.00001f)
+                return float.NaN;
+            return Mathf.Acos(Mathf.Clamp01(CopingAlignment(travel, tangent))) * Mathf.Rad2Deg;
+        }
 
         private const float kRailGrindReach = 0.32f;
         private const float kRailGrindMinAlongSpeed = 0.30f;
@@ -49,7 +80,7 @@ namespace TiltBrush
         private float GrindRange => 0.23f * RideMeter;
         private float MinGrindSpeed => 0.85f * RideMeter;
 
-        private sealed class CopingRail
+        internal sealed class CopingRail
         {
             public readonly Vector3[] Points;
             public readonly float[] Distances;
@@ -158,6 +189,26 @@ namespace TiltBrush
         private AudioClip m_OllieLand;
         private AudioClip m_PumpSound;
 
+        private static CopingRail MakeTransitionLip(Stroke stroke, Transform canvas)
+        {
+            var samples = stroke.m_ControlPoints;
+            if (samples == null || samples.Length < 2)
+                return null;
+
+            var points = new List<Vector3>(samples.Length);
+            var directions = new List<Vector3>(samples.Length);
+            bool closed = SplineCurve.IsClosed(stroke);
+            for (int i = 0; i < samples.Length; ++i)
+            {
+                Vector3 point = canvas.TransformPoint(samples[i].m_Pos);
+                if (points.Count > 0 && (point - points[^1]).sqrMagnitude <= 0.000001f)
+                    continue;
+                points.Add(point);
+                directions.Add(canvas.TransformDirection(TransitionBrush.RideFaceDirection(stroke, i, closed)));
+            }
+            return points.Count >= 2 ? new CopingRail(points.ToArray()) { FaceDirections = directions.ToArray() } : null;
+        }
+
         private void AddCopingRail(Stroke stroke, BrushDescriptor brush, Transform canvas, bool modular, Collider surface)
         {
             var samples = stroke.m_ControlPoints;
@@ -165,7 +216,7 @@ namespace TiltBrush
                 return;
 
             Vector3[] positions;
-            List<Vector3> faceDirections = null;
+            CopingRail transitionLip = null;
             var obstacle = ObstacleBrush.ShapeFor(brush);
             if (obstacle != ObstacleBrush.Shape.None)
             {
@@ -188,18 +239,20 @@ namespace TiltBrush
                 for (int i = 0; i < positions.Length; ++i)
                     positions[i] = canvas.TransformPoint(positions[i]);
             }
+            else if (TransitionBrush.IsTransition(brush))
+            {
+                transitionLip = MakeTransitionLip(stroke, canvas);
+                if (transitionLip == null)
+                    return;
+                positions = transitionLip.Points;
+            }
             else
             {
                 bool standaloneSteel = TransitionBrush.IsStandaloneSteelCoping(brush);
-                if (!standaloneSteel && !TransitionBrush.IsStandalonePoolCoping(brush) &&
-                    !TransitionBrush.IsTransition(brush))
+                if (!standaloneSteel && !TransitionBrush.IsStandalonePoolCoping(brush))
                     return;
 
                 var points = new List<Vector3>(samples.Length);
-                bool transition = TransitionBrush.IsTransition(brush);
-                if (transition)
-                    faceDirections = new List<Vector3>(samples.Length);
-                bool closed = transition && SplineCurve.IsClosed(stroke);
                 float steelRadius = standaloneSteel ? TransitionBrush.SteelDiameterInchesFor(stroke) *
                     0.5f * TransitionBrush.UnitsPerInch * stroke.m_BrushScale : 0f;
                 for (int i = 0; i < samples.Length; ++i)
@@ -208,8 +261,6 @@ namespace TiltBrush
                     if (points.Count > 0 && (point - points[points.Count - 1]).sqrMagnitude <= 0.000001f)
                         continue;
                     points.Add(point);
-                    if (transition)
-                        faceDirections.Add(canvas.TransformDirection(TransitionBrush.RideFaceDirection(stroke, i, closed)));
                 }
                 if (points.Count < 2)
                     return;
@@ -218,13 +269,13 @@ namespace TiltBrush
 
             var finish = TransitionBrush.OptionsFor(brush, stroke);
             bool steel = TransitionBrush.IsStandaloneSteelCoping(brush) || finish.Coping == TransitionBrush.CopingKind.Steel;
-            var rail = new CopingRail(positions)
-            {
-                Steel = steel, Surface = surface, HasDeck = finish.Deck, FaceDirections = faceDirections?.ToArray(),
-                TileRows = finish.Tile ? TransitionBrush.TileRowsForPercent(stroke.m_TransitionFinish.TileRepeatPercent) : 0,
-                TileStartBelowLip = finish.Tile ? canvas.TransformVector(
-                    Vector3.up * TransitionBrush.TileStartBelowCoping(stroke, finish.Coping)).magnitude : 0f
-            };
+            var rail = transitionLip ?? new CopingRail(positions);
+            rail.Steel = steel;
+            rail.Surface = surface;
+            rail.HasDeck = finish.Deck;
+            rail.TileRows = finish.Tile ? TransitionBrush.TileRowsForPercent(stroke.m_TransitionFinish.TileRepeatPercent) : 0;
+            rail.TileStartBelowLip = finish.Tile ? canvas.TransformVector(
+                Vector3.up * TransitionBrush.TileStartBelowCoping(stroke, finish.Coping)).magnitude : 0f;
             if (TransitionBrush.IsTransition(brush))
                 m_RampLips.Add(rail);
             if (modular || TransitionBrush.IsStandalonePoolCoping(brush) ||
@@ -348,6 +399,8 @@ namespace TiltBrush
             m_GrindDistance = distance;
             m_GrindMove = move;
             m_GrindVelocity = Vector3.Dot(velocity, tangent);
+            if (move == CopingMove.SlashGrind && Mathf.Abs(m_GrindVelocity) < 0.01f * RideMeter)
+                m_GrindVelocity = Mathf.Sign(Vector3.Dot(m_RampApproachVelocity, tangent)) * (0.01f * RideMeter);
             m_SlashGrindDuration = SlashGrindDuration(m_GrindVelocity / RideMeter);
             m_GrindTime = m_FiftyFiftyRequest = 0f;
             m_SlashControl = Vector2.zero;
@@ -425,11 +478,12 @@ namespace TiltBrush
                 m_GrindVelocity = nextVelocity;
             }
 
-            bool timedSlash = m_GrindMove == CopingMove.SlashGrind && m_GrindTime >= m_SlashGrindDuration;
-            float steerReleaseTime = m_GrindRail.IsStandaloneRail ? kRollOnGrindDuration :
+            bool slash = m_GrindMove == CopingMove.SlashGrind;
+            bool timedSlash = slash && m_GrindTime >= m_SlashGrindDuration;
+            float steerReleaseTime = slash || m_GrindRail.IsStandaloneRail ? kRollOnGrindDuration :
                 m_GrindRollOn ? 0.16f : 0.10f;
             if ((m_OllieCharge <= 0f && (timedSlash || (m_GrindTime > steerReleaseTime && Mathf.Abs(m_Steering) > 0.8f))) ||
-                Mathf.Abs(m_GrindVelocity) < 0.35f * RideMeter)
+                (!slash && Mathf.Abs(m_GrindVelocity) < 0.35f * RideMeter))
             {
                 ExitGrind(position, tangent, m_Steering);
                 return;
@@ -444,7 +498,7 @@ namespace TiltBrush
                 Vector3 crossRail = Vector3.Cross(Vector3.up, alongRail);
                 m_Heading = crossRail * m_BoardslideHeadingSign;
             }
-            else
+            else if (m_GrindVelocity != 0f)
                 m_Heading = GrindFacing(alongRail, m_GrindVelocity, m_RidingFakie);
             if (m_GrindMove == CopingMove.SlashGrind)
                 m_Body.MovePosition(BlendGrindPosition(position,
@@ -477,7 +531,7 @@ namespace TiltBrush
 
         private void ExitGrind(Vector3 position, Vector3 tangent, float steer, bool railEnd = false)
         {
-            Vector3 forward = Vector3.ProjectOnPlane(tangent * Mathf.Sign(m_GrindVelocity), Vector3.up).normalized;
+            Vector3 forward = Vector3.ProjectOnPlane(tangent * m_GrindVelocity, Vector3.up).normalized;
             if (forward == Vector3.zero)
                 forward = m_RidingFakie ? -m_Heading : m_Heading;
             Vector3 inward = m_GrindRail.Inward(m_GrindDistance);
@@ -548,10 +602,10 @@ namespace TiltBrush
             return facing * (r - Quaternion.Euler(fakie ? pitch : -pitch, 0f, 0f) * r);
         }
 
-        private void ReenterFromGrind(Vector3 lip, Vector3 inward, Vector3 direction, float speed, Collider surface)
+        private Vector3 FindCopingExitPosition(Collider surface, Vector3 lip, Vector3 inward, out Vector3 normal)
         {
             float meter = RideMeter;
-            Vector3 normal = FindDropInNormal(surface, lip, inward);
+            normal = FindDropInNormal(surface, lip, inward);
             Vector3 below = lip - Vector3.up * (0.13f * meter);
             Vector3 position = below + inward * (WheelRadius + 0.055f * meter);
             if (surface.Raycast(new Ray(below + inward * (0.46f * meter), -inward), out var hit, 0.58f * meter) &&
@@ -561,6 +615,13 @@ namespace TiltBrush
                 position = hit.point + normal * (WheelRadius + 0.012f * meter);
             }
 
+            return position;
+        }
+
+        private void ReenterFromGrind(Vector3 lip, Vector3 inward, Vector3 direction, float speed, Collider surface)
+        {
+            Vector3 position = FindCopingExitPosition(surface, lip, inward, out var normal);
+            float meter = RideMeter;
             Vector3 downhill = DropInForward(inward, normal);
             Vector3 tangent = Vector3.Cross(normal, downhill).normalized;
             float across = Vector3.Dot(direction, tangent);

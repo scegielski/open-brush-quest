@@ -367,7 +367,8 @@ namespace TiltBrush
         // True if the sketch has been modified since last load or save (approximately)
         public bool IsMemoryDirty()
         {
-            if (App.Instance != null && App.Scene?.HasSkaterStartEdits == true) return true;
+            if (App.Instance != null && App.Scene is SceneScript scene &&
+                (scene.HasSkaterStartEdits || scene.HasAnimationPlacementEdits)) return true;
             if (m_UnrecordedChangesRevision != m_LastSavedUnrecordedChangesRevision) return true;
             if (m_OperationStack.Count != m_LastOperationStackCount)
             {
@@ -991,8 +992,11 @@ namespace TiltBrush
         {
             SketchClearing?.Invoke();
             QuestSketchAnchor.Clear();
-            if (App.Instance != null)
-                App.Scene?.RestoreSkaterStartPose(null);
+            if (App.Instance != null && App.Scene is SceneScript scene)
+            {
+                scene.RestoreSkaterStartPose(null);
+                scene.RestoreAnimationPlacement(null);
+            }
             PointerManager.m_Instance?.MainPointer?.ClearToolScriptPreview();
             if (m_ScenePlayback != null)
             {

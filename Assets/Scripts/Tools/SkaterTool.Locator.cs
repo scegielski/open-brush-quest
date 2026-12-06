@@ -57,7 +57,8 @@ namespace TiltBrush
                 return;
             Camera camera = App.VrSdk.GetVrCamera();
             Transform head = m_Locator.transform.parent;
-            Vector3 center = m_Model.position + Vector3.up * (0.62f * RideMeter);
+            Vector3 center = m_SlamRoot != null ? m_SlamParts[0].Bone.position :
+                m_Model.position + Vector3.up * (0.62f * RideMeter);
             Vector3 local = head.InverseTransformPoint(center);
             bool visible = local.z > 0f && (camera.stereoEnabled
                 ? InViewport(camera.WorldToViewportPoint(center, Camera.MonoOrStereoscopicEye.Left)) ||
@@ -81,8 +82,8 @@ namespace TiltBrush
             if (m_LocatorMesh == null)
                 return;
 
-            var arrow = new GameObject("Standstill push direction") { layer = gameObject.layer };
-            arrow.transform.SetParent(m_Model, false);
+            var arrow = new GameObject("Skater stance arrow") { layer = gameObject.layer };
+            arrow.transform.SetParent(m_BoardVisuals, false);
             arrow.transform.localScale = Vector3.one * 0.21f;
             arrow.AddComponent<MeshFilter>().sharedMesh = m_LocatorMesh;
             m_SwitchArrowMaterial = new Material(m_LocatorMaterial) { color = new Color(0.25f, 1f, 0.38f) };
@@ -90,7 +91,8 @@ namespace TiltBrush
             m_PushDirectionArrow.sharedMaterial = m_LocatorMaterial;
             m_PushDirectionArrow.shadowCastingMode = ShadowCastingMode.Off;
             m_PushDirectionArrow.receiveShadows = false;
-            m_PushDirectionArrow.enabled = false;
+            m_PushDirectionArrow.allowOcclusionWhenDynamic = false;
+            UpdatePushDirectionArrow();
         }
 
         private void UpdatePushDirectionArrow()
@@ -99,12 +101,6 @@ namespace TiltBrush
                 return;
 
             bool fakie = m_PushTime > 0f ? m_PushSwitch : m_RidingFakie;
-            m_PushDirectionArrow.enabled = m_RideSupport != null && !m_GrabHand.HasValue && !m_ShowXRayOverlay &&
-                !m_Locator.enabled && !m_Sliding && m_GrindRail == null &&
-                (fakie || m_Body.linearVelocity.sqrMagnitude < Mathf.Pow(kPushSteerAtRest * RideMeter, 2f));
-            if (!m_PushDirectionArrow.enabled)
-                return;
-
             m_PushDirectionArrow.sharedMaterial = fakie ? m_SwitchArrowMaterial : m_LocatorMaterial;
             float direction = fakie ? -1f : 1f;
             m_PushDirectionArrow.transform.SetLocalPositionAndRotation(new Vector3(0f, 0.053f, 0.245f * direction),

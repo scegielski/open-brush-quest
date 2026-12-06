@@ -827,8 +827,19 @@ namespace TiltBrush
     }
 
     [Serializable]
-    // Serializable protects data members obfuscator, but we need to also protect
-    // method names like ShouldSerializeXxx(...) that are used by Json.NET
+    [System.Reflection.Obfuscation(Exclude = true)]
+    public struct AnimationEditorPlacement
+    {
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public TrTransform? Panel;
+        public float PanelWidth;
+        public float PanelHeight;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public TrTransform? Skater;
+    }
+
+    [Serializable]
+    // Json.NET calls the ShouldSerialize methods by name.
     [System.Reflection.Obfuscation(Exclude = true)]
     public class SketchMetadata
     {
@@ -852,6 +863,10 @@ namespace TiltBrush
         public Guid? CalibrationAnchorId { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public TrTransform? SkaterStartPose { get; set; }
+        public bool SkaterStartDropIn { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public AnimationEditorPlacement? AnimationPlacement { get; set; }
+        public bool ShouldSerializeSkaterStartDropIn() => SkaterStartPose.HasValue && SkaterStartDropIn;
         public int FloorHeightHalfInches;
         public int ConstructionPlaneOffsetHalfInches;
         public int SceneScaleTenths;

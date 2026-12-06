@@ -52,6 +52,9 @@ namespace TiltBrush
         private int m_SavedConstructionPlaneOffsetHalfInches;
         private int m_SavedSceneScaleTenths = DefaultSceneScaleTenths;
         private TrTransform? m_SavedSkaterStartPose;
+        private bool m_SavedSkaterStartDropIn;
+        private AnimationEditorPlacement m_AnimationPlacement;
+        private AnimationEditorPlacement m_SavedAnimationPlacement;
 
         internal const int DefaultSceneScaleTenths = 10;
         internal const int MinSceneScaleTenths = 1;
@@ -75,7 +78,51 @@ namespace TiltBrush
 
         // Scene space keeps the start aligned with the sketch when calibration or scale changes.
         internal TrTransform? SkaterStartPose { get; private set; }
-        internal bool HasSkaterStartEdits => SkaterStartPose != m_SavedSkaterStartPose;
+        internal bool SkaterStartDropIn { get; private set; }
+        internal bool HasSkaterStartEdits => SkaterStartPose != m_SavedSkaterStartPose ||
+            SkaterStartDropIn != m_SavedSkaterStartDropIn;
+
+        internal AnimationEditorPlacement? AnimationPlacement =>
+            m_AnimationPlacement.Panel.HasValue || m_AnimationPlacement.Skater.HasValue ? m_AnimationPlacement : null;
+        internal bool HasAnimationPlacementEdits =>
+            m_AnimationPlacement.Panel != m_SavedAnimationPlacement.Panel ||
+            m_AnimationPlacement.PanelWidth != m_SavedAnimationPlacement.PanelWidth ||
+            m_AnimationPlacement.PanelHeight != m_SavedAnimationPlacement.PanelHeight ||
+            m_AnimationPlacement.Skater != m_SavedAnimationPlacement.Skater;
+
+        internal void StoreAnimationPanel(TrTransform worldPose, Vector2 dimensions)
+        {
+            m_AnimationPlacement.Panel = Pose.inverse * worldPose;
+            m_AnimationPlacement.PanelWidth = dimensions.x;
+            m_AnimationPlacement.PanelHeight = dimensions.y;
+        }
+
+        internal void StoreAnimationSkater(TrTransform worldPose) =>
+            m_AnimationPlacement.Skater = Pose.inverse * worldPose;
+
+        internal void RestoreAnimationPlacement(AnimationEditorPlacement? saved)
+        {
+            var placement = saved.GetValueOrDefault();
+            placement.Panel = NormalizeAnimationPlacement(placement.Panel);
+            placement.Skater = NormalizeAnimationPlacement(placement.Skater);
+            if (!placement.Panel.HasValue || !float.IsFinite(placement.PanelWidth) ||
+                !float.IsFinite(placement.PanelHeight) || placement.PanelWidth <= 0f || placement.PanelHeight <= 0f)
+                placement.PanelWidth = placement.PanelHeight = 0f;
+
+            m_AnimationPlacement = placement;
+            MarkAnimationPlacementSaved(placement);
+        }
+
+        internal void MarkAnimationPlacementSaved(AnimationEditorPlacement? saved) =>
+            m_SavedAnimationPlacement = saved.GetValueOrDefault();
+
+        private static TrTransform? NormalizeAnimationPlacement(TrTransform? saved)
+        {
+            if (saved is not TrTransform value || !value.IsFinite() || value.scale <= 0f ||
+                Quaternion.Dot(value.rotation, value.rotation) < 1e-6f)
+                return null;
+            return TrTransform.TRS(value.translation, value.rotation.normalized, value.scale);
+        }
 
         internal bool CanEditFloorHeight => App.Instance != null && App.Instance.IsInStateThatAllowsPainting() &&
             SketchControlsScript.m_Instance?.IsViewOnly != true &&
@@ -169,25 +216,31 @@ namespace TiltBrush
             protected override void OnUndo() => m_Scene.ChangeSceneScale(m_Before);
         }
 
-        internal void SetSkaterStartPose(TrTransform? pose)
+        internal void SetSkaterStartPose(TrTransform? pose, bool dropIn = false)
         {
             if (!CanEditFloorHeight)
                 return;
 
             TrTransform? start = NormalizeSkaterStartPose(pose);
-            if ((pose.HasValue && !start.HasValue) || SkaterStartPose == start)
+            dropIn &= start.HasValue;
+            if ((pose.HasValue && !start.HasValue) || (SkaterStartPose == start && SkaterStartDropIn == dropIn))
                 return;
 
-            SketchMemoryScript.m_Instance.PerformAndRecordCommand(new SkaterStartCommand(this, start));
+            SketchMemoryScript.m_Instance.PerformAndRecordCommand(new SkaterStartCommand(this, start, dropIn));
         }
 
-        internal void RestoreSkaterStartPose(TrTransform? pose)
+        internal void RestoreSkaterStartPose(TrTransform? pose, bool dropIn = false)
         {
             SkaterStartPose = NormalizeSkaterStartPose(pose);
-            MarkSkaterStartPoseSaved(SkaterStartPose);
+            SkaterStartDropIn = SkaterStartPose.HasValue && dropIn;
+            MarkSkaterStartPoseSaved(SkaterStartPose, SkaterStartDropIn);
         }
 
-        internal void MarkSkaterStartPoseSaved(TrTransform? pose) => m_SavedSkaterStartPose = pose;
+        internal void MarkSkaterStartPoseSaved(TrTransform? pose, bool dropIn)
+        {
+            m_SavedSkaterStartPose = pose;
+            m_SavedSkaterStartDropIn = pose.HasValue && dropIn;
+        }
 
         private static TrTransform? NormalizeSkaterStartPose(TrTransform? pose)
         {
@@ -206,19 +259,19 @@ namespace TiltBrush
         private sealed class SkaterStartCommand : BaseCommand
         {
             private readonly SceneScript m_Scene;
-            private readonly TrTransform? m_Before;
-            private readonly TrTransform? m_After;
+            private readonly (TrTransform? Pose, bool DropIn) m_Before;
+            private readonly (TrTransform? Pose, bool DropIn) m_After;
 
-            public SkaterStartCommand(SceneScript scene, TrTransform? pose)
+            public SkaterStartCommand(SceneScript scene, TrTransform? pose, bool dropIn)
             {
                 m_Scene = scene;
-                m_Before = scene.SkaterStartPose;
-                m_After = pose;
+                m_Before = (scene.SkaterStartPose, scene.SkaterStartDropIn);
+                m_After = (pose, dropIn);
             }
 
             public override bool NeedsSave => true;
-            protected override void OnRedo() => m_Scene.SkaterStartPose = m_After;
-            protected override void OnUndo() => m_Scene.SkaterStartPose = m_Before;
+            protected override void OnRedo() => (m_Scene.SkaterStartPose, m_Scene.SkaterStartDropIn) = m_After;
+            protected override void OnUndo() => (m_Scene.SkaterStartPose, m_Scene.SkaterStartDropIn) = m_Before;
         }
 
         private void ChangeBuildHeight(int halfInches, bool construction)

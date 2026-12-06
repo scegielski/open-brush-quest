@@ -58,6 +58,8 @@ namespace TiltBrush
         internal int ConstructionPlaneOffsetHalfInches => m_Metadata.ConstructionPlaneOffsetHalfInches;
         internal int SceneScaleTenths => m_Metadata.SceneScaleTenths;
         internal TrTransform? SkaterStartPose => m_Metadata.SkaterStartPose;
+        internal bool SkaterStartDropIn => m_Metadata.SkaterStartDropIn;
+        internal AnimationEditorPlacement? AnimationPlacement => m_Metadata.AnimationPlacement;
 
         public string SourceId { set { m_Metadata.SourceId = value; } }
 
@@ -196,6 +198,8 @@ namespace TiltBrush
                 ConstructionPlaneOffsetHalfInches = App.Scene.ConstructionPlaneOffsetHalfInches,
                 SceneScaleTenths = App.Scene.SceneScaleTenths,
                 SkaterStartPose = m_SelectedOnly ? null : App.Scene.SkaterStartPose,
+                SkaterStartDropIn = !m_SelectedOnly && App.Scene.SkaterStartDropIn,
+                AnimationPlacement = m_SelectedOnly ? null : App.Scene.AnimationPlacement,
                 SourceId =
                     SaveLoadScript.m_Instance.TransferredSourceIdFrom(SaveLoadScript.m_Instance.SceneFile),
                 AssetId = SaveLoadScript.m_Instance.SceneFile.AssetId,

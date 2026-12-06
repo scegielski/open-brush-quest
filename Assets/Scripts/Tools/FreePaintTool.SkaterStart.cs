@@ -1,6 +1,7 @@
 // Copyright 2026 The Open Brush Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace TiltBrush
@@ -8,6 +9,7 @@ namespace TiltBrush
     public partial class FreePaintTool
     {
         private readonly SplineStrokePicker m_SkaterStartPicker = new();
+        private readonly List<SkaterTool.CopingRail> m_SkaterStartCoping = new();
         private bool m_SkaterStartSelected;
         private bool m_SkaterStartBrushGrip;
         private bool m_SkaterStartWandGrip;
@@ -72,7 +74,7 @@ namespace TiltBrush
         {
             if (m_SkaterStartCarryController != null)
                 m_SkaterStartQuarterTurns = (m_SkaterStartQuarterTurns + 1) & 3;
-            else if (App.Scene.SkaterStartPose is TrTransform saved)
+            else if (!App.Scene.SkaterStartDropIn && App.Scene.SkaterStartPose is TrTransform saved)
                 App.Scene.SetSkaterStartPose(RotateSkaterStart(saved, 1));
             else
                 return false;
@@ -112,24 +114,38 @@ namespace TiltBrush
             m_SkaterStartCarryOffset = TrTransform.TR(controller.position, controller.rotation).inverse * roomPose;
             m_SkaterStartQuarterTurns = 0;
             m_SkaterStartDropOnGripRelease = dropOnGripRelease;
+            SkaterTool.CollectSkaterStartCoping(m_SkaterStartCoping);
         }
 
         private TrTransform HeldSkaterStartPose => TrTransform.TR(m_SkaterStartCarryController.position,
             m_SkaterStartCarryController.rotation) * m_SkaterStartCarryOffset;
+
+        private bool TryResolveHeldSkaterStart(TrTransform marker, float meter, out TrTransform anchor)
+        {
+            var board = SkaterTool.SkaterStartBoardPose(marker, meter);
+            return SkaterTool.TryResolveDropInPerch(m_SkaterStartCoping, board.translation, meter, out _, out anchor);
+        }
 
         private void PlaceSkaterStart()
         {
             TrTransform roomPose = HeldSkaterStartPose;
             TrTransform roomFromScene = App.Scene.Pose;
             var sceneFromRoom = roomFromScene.inverse;
-            var up = roomFromScene.rotation * Vector3.up;
-            var probe = new Ray(roomPose.translation + up * (0.1f * App.METERS_TO_UNITS), -up);
-            Vector3 contact = FindSkaterStartPosition(probe, roomFromScene);
-            Quaternion heading = TransitionBrush.HorizontalOrientation(sceneFromRoom.rotation * roomPose.rotation);
-            heading = SnapBrushAngle(heading, roomFromScene.rotation);
-            App.Scene.SetSkaterStartPose(RotateSkaterStart(TrTransform.TR(contact, heading), m_SkaterStartQuarterTurns));
+            float meter = App.METERS_TO_UNITS * App.Scene.SceneScaleTenths / 10f;
+            if (TryResolveHeldSkaterStart(RotateSkaterStart(roomPose, m_SkaterStartQuarterTurns), meter, out var anchor))
+                App.Scene.SetSkaterStartPose(sceneFromRoom * anchor, dropIn: true);
+            else
+            {
+                var up = roomFromScene.rotation * Vector3.up;
+                var probe = new Ray(roomPose.translation + up * (0.1f * App.METERS_TO_UNITS), -up);
+                Vector3 contact = FindSkaterStartPosition(probe, roomFromScene);
+                Quaternion heading = TransitionBrush.HorizontalOrientation(sceneFromRoom.rotation * roomPose.rotation);
+                heading = SnapBrushAngle(heading, roomFromScene.rotation);
+                App.Scene.SetSkaterStartPose(RotateSkaterStart(TrTransform.TR(contact, heading), m_SkaterStartQuarterTurns));
+            }
             m_SkaterStartCarryController = null;
             m_SkaterStartDropOnGripRelease = false;
+            m_SkaterStartCoping.Clear();
             InputManager.m_Instance.TriggerHaptics(InputManager.ControllerName.Brush, 0.055f);
         }
 
@@ -231,9 +247,17 @@ namespace TiltBrush
 
             bool TryGrabStart(InputManager.ControllerName hand, Transform controller)
             {
-                if (!SkaterTool.IsNearRider(controller.position, roomPose.translation, meter))
+                bool perched = App.Scene.SkaterStartDropIn;
+                var board = perched ? SkaterTool.DropInPerchPose(roomPose, meter) : SkaterTool.SkaterStartBoardPose(roomPose, meter);
+                if (!SkaterTool.IsNearRider(controller.position, board.translation, meter))
                     return false;
-                CarrySkaterStart(hand, controller, roomPose, dropOnGripRelease: true);
+                var marker = roomPose;
+                if (perched)
+                {
+                    marker = board;
+                    marker.translation -= board.rotation * Vector3.up * (SkaterTool.SkaterStartRideHeight * meter);
+                }
+                CarrySkaterStart(hand, controller, marker, dropOnGripRelease: true);
                 return true;
             }
         }
@@ -259,8 +283,14 @@ namespace TiltBrush
 
             var controller = m_SkaterStartCarryController;
             TrTransform? roomPose = null;
+            float sceneScale = App.Scene.SceneScaleTenths / 10f;
+            bool dropIn = App.Scene.SkaterStartDropIn;
             if (controller != null)
-                roomPose = RotateSkaterStart(HeldSkaterStartPose, m_SkaterStartQuarterTurns);
+            {
+                var held = RotateSkaterStart(HeldSkaterStartPose, m_SkaterStartQuarterTurns);
+                dropIn = TryResolveHeldSkaterStart(held, App.METERS_TO_UNITS * sceneScale, out var anchor);
+                roomPose = dropIn ? anchor : held;
+            }
             else if (App.Scene.SkaterStartPose is TrTransform saved)
                 roomPose = App.Scene.Pose * saved;
             if (!roomPose.HasValue)
@@ -282,12 +312,13 @@ namespace TiltBrush
             // The controller hierarchy applies the late XR pose even when the tool's input
             // update is skipped, for example on the frame a carousel brush is chosen.
             m_SkaterStartAvatar.SetStartPreviewParent(controller != null ? controller : sceneHost);
-            m_SkaterStartAvatar.ShowStartPreview(roomPose, App.Scene.SceneScaleTenths / 10f);
+            m_SkaterStartAvatar.ShowStartPreview(roomPose, sceneScale, dropIn);
         }
 
         private void ClearSkaterStartCarry()
         {
             m_SkaterStartSelected = false;
+            m_SkaterStartCoping.Clear();
             m_SkaterStartCarryController = null;
             m_SkaterStartDropOnGripRelease = false;
         }

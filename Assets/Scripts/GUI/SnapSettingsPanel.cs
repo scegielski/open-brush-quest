@@ -35,7 +35,9 @@ namespace TiltBrush
     {
         private const string kShowHeightPreference = "ShowDrawingHeight";
         private const string kShowGridPreference = "ShowFloorGrid";
+        private const string kShowOriginPreference = "ShowCalibrationOrigin";
         private static bool? s_ShowGrid;
+        private static bool? s_ShowOrigin;
         private const string kShowConstructionPlanePreference = "ShowConstructionPlane";
         private static bool? s_ShowConstructionPlane;
         private const string kAnchorToGeometryPreference = "BuildPlaneAnchorToGeometry";
@@ -53,6 +55,7 @@ namespace TiltBrush
         [SerializeField] private ActionButton[] m_BuildPlaneHeightButtons;
         [SerializeField] private TextActionButton m_ShowHeightButton;
         [SerializeField] private TextActionButton m_ShowGridButton;
+        [SerializeField] private TextActionButton m_ShowOriginButton;
         [SerializeField] private TextActionButton m_ShowConstructionPlaneButton;
         [SerializeField] private TextActionButton m_AnchorToGeometryButton;
         [SerializeField] private TextActionButton m_OrientToGeometryButton;
@@ -72,6 +75,7 @@ namespace TiltBrush
 
         public static bool ShowHeight => PlayerPrefs.GetInt(kShowHeightPreference, 1) != 0;
         public static bool ShowGrid => s_ShowGrid ??= PlayerPrefs.GetInt(kShowGridPreference, 0) != 0;
+        internal static bool ShowOrigin => s_ShowOrigin ??= PlayerPrefs.GetInt(kShowOriginPreference, 0) != 0;
         internal static bool ShowConstructionPlane =>
             s_ShowConstructionPlane ??= PlayerPrefs.GetInt(kShowConstructionPlanePreference, 0) != 0;
         internal static bool AnchorToGeometry =>
@@ -89,6 +93,7 @@ namespace TiltBrush
             if (m_ShowHeightButton != null)
                 m_ShowHeightLabel = m_ShowHeightButton.GetComponentInChildren<TextMeshPro>();
             m_ShowGridButton?.SetButtonSelected(ShowGrid);
+            m_ShowOriginButton?.SetButtonSelected(ShowOrigin);
             UpdateConstructionPlaneToggle();
             m_AnchorToGeometryButton?.SetButtonSelected(AnchorToGeometry);
             m_OrientToGeometryButton?.SetButtonSelected(OrientToGeometry);
@@ -124,6 +129,15 @@ namespace TiltBrush
             PlayerPrefs.Save();
             m_ShowGridButton.SetButtonSelected(visible);
             SelectionManager.m_Instance?.UpdateSnapGridVisualization();
+        }
+
+        public void ToggleShowOrigin()
+        {
+            bool visible = !ShowOrigin;
+            s_ShowOrigin = visible;
+            PlayerPrefs.SetInt(kShowOriginPreference, visible ? 1 : 0);
+            PlayerPrefs.Save();
+            m_ShowOriginButton?.SetButtonSelected(visible);
         }
 
         public void ToggleShowConstructionPlane()

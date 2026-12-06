@@ -15,6 +15,7 @@ namespace TiltBrush
         private const float kBoardSlideContactHeight = -0.0085f;
         private const float kDeckVisualHeightShift = 0.069f;
         private const float kBoardWheelRadius = 0.027f;
+        private const float kBoardWheelOffset = 0.095f;
         private static readonly Vector3 kRearTruckContact = new(0f, -kTruckGrindHeight, -kTruckAxleOffset);
         private readonly Transform[] m_BoardTrucks = new Transform[2];
         private readonly List<(Transform Wheel, Quaternion RestRotation)> m_BoardWheels = new();
@@ -46,7 +47,7 @@ namespace TiltBrush
                 foreach (float axle in new[] { -kTruckAxleOffset, kTruckAxleOffset })
                 foreach (float side in new[] { -1f, 1f })
                 {
-                    var wheel = Shape("Wheel", PrimitiveType.Cylinder, new Vector3(side * 0.095f, kWheelAxleHeight, axle),
+                    var wheel = Shape("Wheel", PrimitiveType.Cylinder, new Vector3(side * kBoardWheelOffset, kWheelAxleHeight, axle),
                         new Vector3(2f * kBoardWheelRadius, 0.0155f, 2f * kBoardWheelRadius), Color.white);
                     wheel.localRotation = Quaternion.Euler(0f, 0f, 90f);
                     AttachWheel(wheel);
@@ -84,7 +85,7 @@ namespace TiltBrush
             }
         }
 
-        private static Vector3 TruckAxlePosition(int index) =>
+        internal static Vector3 TruckAxlePosition(int index) =>
             new(0f, kWheelAxleHeight, index == 0 ? -kTruckAxleOffset : kTruckAxleOffset);
 
         private void AttachWheel(Transform wheel)
@@ -139,7 +140,15 @@ namespace TiltBrush
                 m_Model.SetParent(parent, worldPositionStays: true);
         }
 
-        internal void ShowStartPreview(TrTransform? pose, float sceneScale)
+        internal const float SkaterStartRideHeight = 0.10f;
+
+        internal static TrTransform SkaterStartBoardPose(TrTransform surface, float meter)
+        {
+            surface.translation += surface.rotation * Vector3.up * (SkaterStartRideHeight * meter);
+            return surface;
+        }
+
+        internal void ShowStartPreview(TrTransform? pose, float sceneScale, bool dropIn = false)
         {
             if (pose is not TrTransform placement)
             {
@@ -148,8 +157,8 @@ namespace TiltBrush
             }
 
             m_SceneScale = sceneScale;
-            Vector3 clearance = placement.rotation * Vector3.up * (WheelRadius + 0.01f * RideMeter);
-            m_Model.SetPositionAndRotation(placement.translation + clearance, placement.rotation);
+            placement = dropIn ? DropInPerchPose(placement, RideMeter) : SkaterStartBoardPose(placement, RideMeter);
+            m_Model.SetPositionAndRotation(placement.translation, placement.rotation);
             m_Model.localScale = Vector3.one * (RideMeter / m_Model.parent.lossyScale.x);
             m_Model.gameObject.SetActive(true);
         }

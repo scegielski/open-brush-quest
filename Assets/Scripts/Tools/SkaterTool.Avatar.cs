@@ -63,12 +63,12 @@ namespace TiltBrush
             private readonly Quaternion m_EndBind;
             private readonly Vector3 m_ToeDirectionInBoard;
             private readonly Quaternion m_RegularFootInBoard;
-            private readonly Quaternion m_FakieFootInBoard;
             private readonly Vector3 m_AnkleToShoeCenter;
 
             private const float kPoleSpread = 3f;
             private Vector3 m_PoleAxis;
 
+            internal Transform Upper => m_Upper;
             internal Transform End => m_End;
             internal Transform Bend => m_Lower;
             internal Vector3 PolePosition { get; private set; }
@@ -96,14 +96,12 @@ namespace TiltBrush
                 m_AnkleToShoeCenter = Quaternion.Inverse(end.rotation) * ankleToToe * (0.50f / scale);
                 Vector3 toeDirection = board.InverseTransformVector(ankleToToe);
                 float forwardYaw = Vector3.SignedAngle(toeDirection, Vector3.forward, Vector3.up);
-                float reverseYaw = Vector3.SignedAngle(toeDirection, Vector3.back, Vector3.up);
                 m_RegularFootInBoard = Quaternion.AngleAxis(forwardYaw * 0.31f, Vector3.up) * endInBoard;
-                m_FakieFootInBoard = Quaternion.AngleAxis(reverseYaw * 0.31f, Vector3.up) * endInBoard;
                 m_ToeDirectionInBoard = Quaternion.Inverse(endInBoard) * toeDirection;
             }
 
             public void Pose(Vector3 target, Vector3 bendTarget, Transform board, bool plantFoot,
-                float heightMultiplier, float push = 0f, float fakie = 0f, float extensionLimit = 1f,
+                float heightMultiplier, float push = 0f, float extensionLimit = 1f,
                 Vector3 travel = default, float heelLift = 0f, float shoeRoll = 0f, SkaterPoseOffset? edit = null)
             {
                 m_Upper.localRotation = m_UpperBind;
@@ -118,7 +116,7 @@ namespace TiltBrush
                 Quaternion footRotation = Quaternion.identity;
                 if (plantFoot)
                 {
-                    var ridingFoot = Quaternion.Slerp(m_RegularFootInBoard, m_FakieFootInBoard, fakie);
+                    var ridingFoot = m_RegularFootInBoard;
                     float yaw = Vector3.SignedAngle(ridingFoot * m_ToeDirectionInBoard, travel, Vector3.up);
                     var toeOff = Quaternion.AngleAxis(heelLift, Vector3.Cross(Vector3.up, travel));
                     var roll = Quaternion.AngleAxis(shoeRoll, ridingFoot * m_ToeDirectionInBoard);
@@ -185,7 +183,6 @@ namespace TiltBrush
             int next = (previous + Math.Sign(direction) + CharacterCount) % CharacterCount;
             if (m_EditingAnimation)
             {
-                SaveAnimationKeyframe();
                 DisposeOnionSkins();
                 m_AnimationEditorHover = null;
             }
@@ -383,7 +380,7 @@ namespace TiltBrush
             return material;
         }
 
-        private void PosePunkAvatar(float frontAlignment, float backAlignment, Vector3 travel, float heelLift,
+        private void PosePunkAvatar(float frontAlignment, float backAlignment, Vector3 travel, float gazeFakie, float heelLift,
             bool switchPush, Quaternion bodyRoll, Vector3 pelvisOffset, SkaterPoseOffset torsoEdit)
         {
             if (m_AvatarHips == null)
@@ -414,24 +411,25 @@ namespace TiltBrush
             var headEdit = AnimationOffset(SkaterPoseTarget.Head);
             m_AvatarHead.localPosition = m_HeadBindPosition;
             m_AvatarHead.position += m_Model.TransformVector(headEdit.Position);
-            float gazeYaw = Vector3.SignedAngle(m_AvatarFaceInBoard, travel, Vector3.up);
+            float regularYaw = Vector3.SignedAngle(m_AvatarFaceInBoard, Vector3.forward, Vector3.up);
+            float fakieYaw = Vector3.SignedAngle(m_AvatarFaceInBoard, Vector3.back, Vector3.up);
+            float gazeYaw = Mathf.Lerp(regularYaw, fakieYaw, gazeFakie);
             m_AvatarHead.rotation = m_Model.rotation * headEdit.Rotation * bodyRoll *
                 Quaternion.AngleAxis(gazeYaw, Vector3.up) * m_HeadBind;
 
             // Keep the shoe targets in board space. Only the ankle-to-shoe offset grows with the avatar.
             Vector3 ankleHeight = Vector3.up * (m_AvatarAnkleHeight * heightMultiplier);
-            float fakie = m_EditingAnimation ? 0f : m_FakiePose;
             float ollieRoll = OllieFrontFootRoll();
             Vector3 frontKnee = FitRiderTarget(m_FrontShin.position) +
                 m_Model.TransformVector(AnimationOffset(SkaterPoseTarget.FrontKnee).Position);
             Vector3 backKnee = FitRiderTarget(m_PushShin.position) +
                 m_Model.TransformVector(AnimationOffset(SkaterPoseTarget.BackKnee).Position);
             m_AvatarFrontLeg.Pose(m_BoardVisuals.TransformPoint(m_FrontShoe.localPosition + ankleHeight),
-                frontKnee, m_BoardVisuals, plantFoot: true, heightMultiplier, push: frontAlignment, fakie: fakie,
+                frontKnee, m_BoardVisuals, plantFoot: true, heightMultiplier, push: frontAlignment,
                 travel: travel, heelLift: switchPush ? heelLift : 0f, shoeRoll: OlliePoseDirection > 0f ? ollieRoll : 0f,
                 edit: AnimationOffset(SkaterPoseTarget.FrontFoot));
             m_AvatarBackLeg.Pose(m_BoardVisuals.TransformPoint(m_PushShoe.localPosition + ankleHeight),
-                backKnee, m_BoardVisuals, plantFoot: true, heightMultiplier, push: backAlignment, fakie: fakie,
+                backKnee, m_BoardVisuals, plantFoot: true, heightMultiplier, push: backAlignment,
                 travel: travel, heelLift: switchPush ? 0f : heelLift, shoeRoll: OlliePoseDirection < 0f ? ollieRoll : 0f,
                 edit: AnimationOffset(SkaterPoseTarget.BackFoot));
 

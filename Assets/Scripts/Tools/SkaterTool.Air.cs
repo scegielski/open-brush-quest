@@ -119,17 +119,23 @@ namespace TiltBrush
                 m_RampApproachSurface = ground.collider;
                 if (changedSurface || Vector3.ProjectOnPlane(speed, Vector3.up).sqrMagnitude >= 0.09f)
                 {
-                    m_RampApproachVelocity = velocity;
+                    m_RampApproachVelocity = Vector3.ProjectOnPlane(velocity, ground.normal);
                     m_KickTurnReady = UphillAlignment(ground.normal, speed) > 0.707107f ? 0.47f : 0f;
                 }
             }
             if (TryRideOntoDeck(velocity, dt))
                 return true;
+            Vector3 surfaceTravel = Vector3.ProjectOnPlane(velocity, onRamp ? ground.normal : m_RampApproachUp);
+            Vector3 approach = CopingApproachTravel(surfaceTravel);
             if (m_GrindCooldown <= 0f && m_RampApproachTime > 0f && speed.y >= -0.15f &&
-                TryGetCopingContact(velocity, dt, !grounded, out var rail, out float distance, out var inward))
+                TryGetCopingContact(surfaceTravel, approach, dt, !grounded, out var rail, out float distance, out var inward))
             {
                 Vector3 lip = rail.Sample(distance, out var tangent);
-                var move = SelectCopingMove(m_RampApproachVelocity, tangent, speed.magnitude, m_FiftyFiftyRequest > 0f);
+                float entrySpeed = surfaceTravel.magnitude / RideMeter;
+                var move = SelectCopingMove(approach, tangent, entrySpeed,
+                    m_FiftyFiftyRequest > 0f, m_RidingFakie);
+                if (move != CopingMove.None)
+                    RecordCopingEntry(entrySpeed, approach, tangent);
                 switch (move)
                 {
                     case CopingMove.Air:
@@ -140,32 +146,43 @@ namespace TiltBrush
                     case CopingMove.Boardslide:
                         BeginGrind(move, rail, distance, tangent, velocity, inward);
                         return true;
-                    case CopingMove.AxleStall:
-                    case CopingMove.RockAndRoll:
-                        BeginCopingStall(move, lip, tangent, inward, rail.Surface);
+                    case CopingMove.RockToFakie:
+                    case CopingMove.TailStall:
+                        Vector3 faceNormal = onRamp && ground.collider == rail.Surface ? ground.normal : m_RampApproachUp;
+                        BeginTransitionCopingStall(lip, tangent, inward, rail.Surface, faceNormal);
                         return true;
                 }
             }
 
             if (onRamp && m_KickTurnReady > 0f && ground.collider == m_RampApproachSurface &&
-                CanKickTurnBelowLip(ground.normal, speed))
+                IsSlowingAtRampPeak(speed))
             {
-                BeginKickTurn(ground.normal, dt);
-                return true;
-            }
-            if (onRamp && CanRecoverSideways(ground.normal, m_Heading, speed))
-            {
-                Vector3 downhill = Vector3.ProjectOnPlane(ground.normal, Vector3.up).normalized;
-                m_Body.linearVelocity = velocity * 0.65f;
-                BeginKickTurn(ground.normal, dt, downhill);
-                return true;
+                if (ShouldRollBackBelowLip(ground.normal, m_RampApproachVelocity))
+                {
+                    Vector3 downhill = DropInForward(Vector3.ProjectOnPlane(ground.normal, Vector3.up).normalized,
+                        ground.normal);
+                    Vector3 tangent = Vector3.ProjectOnPlane(velocity, ground.normal);
+                    m_Body.linearVelocity = tangent - downhill * Mathf.Min(0f, Vector3.Dot(tangent, downhill));
+                    m_RidingFakie = Vector3.Dot(m_Heading, ground.normal) < 0f;
+                    RememberRideTrick(m_RidingFakie ? "Rollback to fakie" : "Rollback to regular");
+                    ResetAir();
+                    return true;
+                }
+                if (CanKickTurnBelowLip(ground.normal, speed))
+                {
+                    BeginKickTurn(ground.normal, dt);
+                    return true;
+                }
             }
             if (m_GrindCooldown <= 0f && m_RampApproachTime <= 0f && velocity.y <= 0.3f * RideMeter &&
                 FindRail(m_Body.position - Vector3.up * GrindHeight, velocity, null,
                     out var standalone, out float railDistance, out _) && standalone.FaceDirections == null)
             {
                 Vector3 point = standalone.Sample(railDistance, out var tangent);
-                var move = SelectCopingMove(velocity, tangent, speed.magnitude, m_FiftyFiftyRequest > 0f);
+                var move = SelectCopingMove(velocity, tangent, speed.magnitude,
+                    m_FiftyFiftyRequest > 0f, standalone: true);
+                if (move != CopingMove.None)
+                    RecordCopingEntry(speed.magnitude, velocity, tangent);
                 if (move == CopingMove.AxleStall)
                 {
                     Vector3 side = Vector3.Cross(Vector3.up, tangent).normalized;
@@ -181,18 +198,32 @@ namespace TiltBrush
         }
 
         internal static bool CanKickTurnBelowLip(Vector3 normal, Vector3 velocityInMeters) =>
-            normal.y > 0.14f && normal.y < 0.96f && velocityInMeters.y >= -1f && velocityInMeters.y <= 0.18f &&
+            normal.y > 0.14f && normal.y < 0.96f && IsSlowingAtRampPeak(velocityInMeters);
+
+        private static bool IsSlowingAtRampPeak(Vector3 velocityInMeters) =>
+            velocityInMeters.y >= -1f && velocityInMeters.y <= 0.18f &&
             velocityInMeters.sqrMagnitude <= 3.3f * 3.3f;
+
+        internal static bool ShouldRollBackBelowLip(Vector3 normal, Vector3 approach) =>
+            normal.y >= -0.02f && normal.y < 0.96f && UphillAlignment(normal, approach) > 0.965926f;
 
         internal static bool CanRecoverSideways(Vector3 normal, Vector3 heading, Vector3 velocityInMeters)
         {
-            if (normal.y > 0.88f || normal.y < -0.02f || velocityInMeters.sqrMagnitude > 1.55f * 1.55f)
+            if (normal.y > 0.88f || normal.y < -0.02f ||
+                Vector3.ProjectOnPlane(velocityInMeters, normal).sqrMagnitude > 1.55f * 1.55f)
                 return false;
             Vector3 downhill = Vector3.ProjectOnPlane(Vector3.down, normal).normalized;
             return Mathf.Abs(Vector3.Dot(RideForward(heading, normal), downhill)) < 0.46f;
         }
 
-        private bool TryGetCopingContact(Vector3 velocity, float dt, bool leftSurface,
+        private Vector3 CopingApproachTravel(Vector3 surfaceTravel)
+        {
+            float minimum = 0.30f * RideMeter;
+            return Vector3.ProjectOnPlane(surfaceTravel, Vector3.up).sqrMagnitude >= minimum * minimum
+                ? surfaceTravel : m_RampApproachVelocity;
+        }
+
+        private bool TryGetCopingContact(Vector3 velocity, Vector3 approach, float dt, bool leftSurface,
             out CopingRail rail, out float distance, out Vector3 inward)
         {
             rail = null;
@@ -216,7 +247,7 @@ namespace TiltBrush
                     float segmentLength = segment.sqrMagnitude;
                     if (segmentLength < 0.0001f)
                         continue;
-                    bool air = SelectCopingMove(m_RampApproachVelocity, segment, speed, m_FiftyFiftyRequest > 0f) == CopingMove.Air;
+                    bool air = SelectCopingMove(approach, segment, speed, m_FiftyFiftyRequest > 0f) == CopingMove.Air;
                     Vector3 probe = air && !leftSurface ? axle : center;
                     float along = Mathf.Clamp01(Vector3.Dot(probe - start, segment) / segmentLength);
                     Vector3 contact = start + segment * along;

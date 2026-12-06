@@ -15,20 +15,49 @@ namespace TiltBrush
 {
     public class TestRampBuilderPanels
     {
-        [TestCase(44f, 1.2f, (int)SkaterTool.CopingMove.AxleStall)]
-        [TestCase(45f, 1.4f, (int)SkaterTool.CopingMove.AxleStall)]
-        [TestCase(46f, 1.2f, (int)SkaterTool.CopingMove.RockAndRoll)]
-        [TestCase(45f, 3f, (int)SkaterTool.CopingMove.SlashGrind)]
-        [TestCase(46f, 3f, (int)SkaterTool.CopingMove.Boardslide)]
-        [TestCase(45f, 3.2f, (int)SkaterTool.CopingMove.SlashGrind)]
-        [TestCase(46f, 3.2f, (int)SkaterTool.CopingMove.Air)]
-        [TestCase(90f, 5f, (int)SkaterTool.CopingMove.Air)]
-        [TestCase(160f, 5f, (int)SkaterTool.CopingMove.SlashGrind)]
-        public void SkaterChoosesTheCopingTrickBySpeedAndApproach(float angle, float speed, int expected)
+        [TestCase(44f, 1.2f, (int)SkaterTool.CopingMove.RockToFakie, false)]
+        [TestCase(45f, 1.4f, (int)SkaterTool.CopingMove.RockToFakie, false)]
+        [TestCase(46f, 1.2f, (int)SkaterTool.CopingMove.RockToFakie, false)]
+        [TestCase(44f, 1.4f, (int)SkaterTool.CopingMove.TailStall, true)]
+        [TestCase(45f, 1.4f, (int)SkaterTool.CopingMove.TailStall, true)]
+        [TestCase(46f, 1.2f, (int)SkaterTool.CopingMove.TailStall, true)]
+        [TestCase(45f, 3f, (int)SkaterTool.CopingMove.SlashGrind, false)]
+        [TestCase(46f, 3f, (int)SkaterTool.CopingMove.Boardslide, false)]
+        [TestCase(74f, 3f, (int)SkaterTool.CopingMove.Boardslide, false)]
+        [TestCase(76f, 3f, (int)SkaterTool.CopingMove.RockToFakie, false)]
+        [TestCase(90f, 2.4f, (int)SkaterTool.CopingMove.RockToFakie, false)]
+        [TestCase(90f, 2.4f, (int)SkaterTool.CopingMove.TailStall, true)]
+        [TestCase(45f, 3.2f, (int)SkaterTool.CopingMove.SlashGrind, false)]
+        [TestCase(46f, 3.2f, (int)SkaterTool.CopingMove.Air, false)]
+        [TestCase(90f, 5f, (int)SkaterTool.CopingMove.Air, false)]
+        [TestCase(160f, 5f, (int)SkaterTool.CopingMove.SlashGrind, false)]
+        public void SkaterChoosesTheCopingTrickBySpeedAndApproach(float angle, float speed, int expected, bool fakie)
         {
             Vector3 travel = Quaternion.AngleAxis(angle, Vector3.up) * Vector3.forward;
-            Assert.That(SkaterTool.SelectCopingMove(travel + Vector3.up, Vector3.forward, speed),
+            Assert.That(SkaterTool.SelectCopingMove(travel + Vector3.up, Vector3.forward, speed, fakie: fakie),
                 Is.EqualTo((SkaterTool.CopingMove)expected));
+        }
+
+        [TestCase(1.4f, (int)SkaterTool.CopingSpeed.Slow)]
+        [TestCase(1.401f, (int)SkaterTool.CopingSpeed.Medium)]
+        [TestCase(3.199f, (int)SkaterTool.CopingSpeed.Medium)]
+        [TestCase(3.2f, (int)SkaterTool.CopingSpeed.Fast)]
+        public void CopingSpeedUsesTheTrickSelectionThresholds(float speed, int tier)
+        {
+            Assert.That(SkaterTool.GetCopingSpeed(speed), Is.EqualTo((SkaterTool.CopingSpeed)tier));
+        }
+
+        [Test]
+        public void CopingAngleUsesPlanarTravelAndTrickSpeedIncludesMotionAlongTheClimb()
+        {
+            var travel = new Vector3(1.2f, 1.2f, 0f);
+            Assert.That(SkaterTool.CopingApproachAngle(travel, Vector3.forward), Is.EqualTo(90f).Within(0.01f));
+            Assert.That(SkaterTool.CopingApproachAngle(travel, -Vector3.forward), Is.EqualTo(90f).Within(0.01f));
+            Assert.That(SkaterTool.GetCopingSpeed(travel.magnitude), Is.EqualTo(SkaterTool.CopingSpeed.Medium));
+            Assert.That(SkaterTool.SelectCopingMove(travel, Vector3.forward, travel.magnitude),
+                Is.EqualTo(SkaterTool.CopingMove.RockToFakie));
+            Assert.That(SkaterTool.SelectCopingMove(travel, Vector3.forward, travel.magnitude, standalone: true),
+                Is.EqualTo(SkaterTool.CopingMove.Boardslide));
         }
 
         [Test]
@@ -37,9 +66,20 @@ namespace TiltBrush
             Assert.That(SkaterTool.SelectCopingMove(Vector3.forward, Vector3.forward, 2.4f, true),
                 Is.EqualTo(SkaterTool.CopingMove.FiftyFifty));
             Assert.That(SkaterTool.SelectCopingMove(Vector3.right, Vector3.forward, 2.4f, true),
-                Is.EqualTo(SkaterTool.CopingMove.Boardslide));
+                Is.EqualTo(SkaterTool.CopingMove.RockToFakie));
             Assert.That(SkaterTool.SelectCopingMove(Vector3.forward, Vector3.forward, 0.2f, true),
+                Is.EqualTo(SkaterTool.CopingMove.RockToFakie));
+            Assert.That(SkaterTool.SelectCopingMove(Vector3.forward, Vector3.forward, 0.2f, standalone: true),
                 Is.EqualTo(SkaterTool.CopingMove.AxleStall));
+        }
+
+        [TestCase(74f, false)]
+        [TestCase(75f, false)]
+        [TestCase(76f, true)]
+        public void SteepApproachRollsBackAboveSeventyFiveDegrees(float angle, bool rollsBack)
+        {
+            Vector3 travel = Quaternion.AngleAxis(-angle, Vector3.up) * Vector3.forward;
+            Assert.That(SkaterTool.ShouldRollBackBelowLip(new Vector3(0.6f, 0.8f, 0f), travel), Is.EqualTo(rollsBack));
         }
 
         [Test]
@@ -635,19 +675,35 @@ namespace TiltBrush
                 ["Next Character"] = nameof(AnimationEditorPanel.NextCharacter),
                 ["Lower Character Height"] = nameof(AnimationEditorPanel.LowerCharacterHeight),
                 ["Raise Character Height"] = nameof(AnimationEditorPanel.RaiseCharacterHeight),
+                ["Smaller Targets"] = nameof(AnimationEditorPanel.SmallerTargets),
+                ["Larger Targets"] = nameof(AnimationEditorPanel.LargerTargets),
                 ["Onion Skin"] = nameof(AnimationEditorPanel.ToggleOnion),
                 ["Lower Opacity"] = nameof(AnimationEditorPanel.LowerOpacity),
                 ["Raise Opacity"] = nameof(AnimationEditorPanel.RaiseOpacity),
                 ["Add Key"] = nameof(AnimationEditorPanel.AddKey),
                 ["Delete Key"] = nameof(AnimationEditorPanel.DeleteKey),
-                ["< 0.10s"] = nameof(AnimationEditorPanel.NudgeEarlier),
-                ["0.10s >"] = nameof(AnimationEditorPanel.NudgeLater),
+                ["< 0.05s"] = nameof(AnimationEditorPanel.NudgeEarlier),
+                ["0.05s >"] = nameof(AnimationEditorPanel.NudgeLater),
                 ["Prev Key"] = nameof(AnimationEditorPanel.PreviousKey),
                 ["Next Key"] = nameof(AnimationEditorPanel.NextKey),
+                ["Select"] = nameof(AnimationEditorPanel.SelectHandles),
                 ["Move"] = nameof(AnimationEditorPanel.Move),
                 ["Rotate"] = nameof(AnimationEditorPanel.Rotate),
-                ["Preview"] = nameof(AnimationEditorPanel.Preview),
-                ["Done"] = nameof(AnimationEditorPanel.Done)
+                ["Play"] = nameof(AnimationEditorPanel.Play),
+                ["Less Lead In"] = nameof(AnimationEditorPanel.LessLeadIn),
+                ["More Lead In"] = nameof(AnimationEditorPanel.MoreLeadIn),
+                ["Less Lead Out"] = nameof(AnimationEditorPanel.LessLeadOut),
+                ["More Lead Out"] = nameof(AnimationEditorPanel.MoreLeadOut),
+                ["Less Blend In"] = nameof(AnimationEditorPanel.LessBlendIn),
+                ["More Blend In"] = nameof(AnimationEditorPanel.MoreBlendIn),
+                ["Less Blend Out"] = nameof(AnimationEditorPanel.LessBlendOut),
+                ["More Blend Out"] = nameof(AnimationEditorPanel.MoreBlendOut),
+                ["Save"] = nameof(AnimationEditorPanel.Save),
+                ["Undo"] = nameof(AnimationEditorPanel.Undo),
+                ["Redo"] = nameof(AnimationEditorPanel.Redo),
+                ["Copy Key"] = nameof(AnimationEditorPanel.CopyKey),
+                ["Paste Key"] = nameof(AnimationEditorPanel.PasteKey),
+                ["Loop"] = nameof(AnimationEditorPanel.Loop)
             };
             var buttons = prefab.GetComponentsInChildren<TextActionButton>(true);
             Assert.That(buttons.Length, Is.EqualTo(expected.Count));
@@ -701,6 +757,192 @@ namespace TiltBrush
         }
 
         [Test]
+        public void AnimationBlendKeysAreEditableAndKeepTheMainClipBoundaries()
+        {
+            var target = new GameObject("Animation lead test");
+            target.SetActive(false);
+            try
+            {
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(SkaterTool);
+                var editor = target.AddComponent<SkaterTool>();
+                type.GetField("m_EditingAnimation", instance).SetValue(editor, true);
+                type.GetField("m_AnimationLeadSteps", instance).SetValue(editor, new Vector2Int(3, 7));
+                var selected = type.GetField("m_SelectedAnimation", instance);
+                foreach (SkaterAnimation animation in System.Enum.GetValues(typeof(SkaterAnimation)))
+                {
+                    var clip = new SkaterPoseClip(animation);
+                    type.GetField("m_" + animation + "PoseClip", instance).SetValue(editor, clip);
+                    selected.SetValue(editor, animation);
+                    var padding = editor.AnimationLeadPadding;
+                    editor.SeekAnimationTime(0f);
+                    editor.CopyAnimationKey();
+                    editor.ToggleAnimationPlayback();
+                    Assert.That(editor.AnimationClock, Is.EqualTo(-padding.x));
+                    Assert.That(editor.AnimationStatus.Playing, Is.True);
+                    editor.ToggleAnimationPlayback();
+                    int count = clip.KeyCount;
+                    foreach (float outside in new[] { -padding.x * 0.5f, clip.Duration + padding.y * 0.5f })
+                    {
+                        float fraction = AnimationTimeline.TimeFraction(outside, clip.Duration, padding);
+                        float time = AnimationTimeline.TimeAtFraction(fraction, clip.Duration, padding);
+                        Assert.That(time, Is.EqualTo(outside).Within(0.0001f));
+                        editor.SeekAnimationTime(time);
+                        Assert.That(editor.AnimationClock, Is.EqualTo(time));
+                        Assert.That(editor.AnimationStatus.Frame, Is.EqualTo(-1));
+                        Assert.That(editor.CanAddAnimationKey, Is.False);
+                        Assert.That(editor.AnimationEditActions.Paste, Is.False);
+                        editor.AddAnimationKey();
+                        editor.PasteAnimationKey();
+                        Assert.That(clip.KeyCount, Is.EqualTo(count));
+                    }
+                    editor.StepAnimationKey(-1);
+                    Assert.That(editor.AnimationStatus.Frame, Is.EqualTo(count - 1));
+
+                    float start = clip.Start;
+                    float end = clip.Duration;
+                    float blendIn = start - 0.5f * clip.BlendTiming.x;
+                    float blendOut = end + 0.5f * clip.BlendTiming.y;
+                    editor.SeekAnimationTime(blendIn);
+                    Assert.That(editor.CanAddAnimationKey, Is.True, animation.ToString());
+                    editor.AddAnimationKey();
+                    Assert.That(clip.IsBlendKey(editor.AnimationStatus.Frame), Is.True);
+                    Assert.That(clip.BlendWeight(blendIn), Is.EqualTo(0.5f).Within(0.001f));
+                    editor.SeekAnimationTime(blendOut);
+                    Assert.That(editor.AnimationEditActions.Paste, Is.True, animation.ToString());
+                    editor.PasteAnimationKey();
+                    Assert.That(clip.KeyCount, Is.EqualTo(count + 2));
+                    Assert.That(clip.Start, Is.EqualTo(start));
+                    Assert.That(clip.Duration, Is.EqualTo(end));
+                    Assert.That(clip.CoreKeyCount, Is.EqualTo(count));
+                    Assert.That(clip.KeySeconds(0), Is.EqualTo(blendIn).Within(0.0001f));
+                    Assert.That(clip.KeySeconds(clip.KeyCount - 1), Is.EqualTo(blendOut).Within(0.0001f));
+
+                    var reopened = SkaterPoseClip.Load(JsonUtility.ToJson(clip), animation);
+                    Assert.That(reopened.KeyCount, Is.EqualTo(clip.KeyCount), animation.ToString());
+                    Assert.That(reopened.KeySeconds(0), Is.EqualTo(blendIn).Within(0.0001f));
+                    Assert.That(reopened.KeySeconds(reopened.KeyCount - 1), Is.EqualTo(blendOut).Within(0.0001f));
+                    Assert.That(reopened.Duration, Is.EqualTo(end));
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(target);
+            }
+        }
+
+        [Test]
+        public void AnimationPlaybackUsesFirstKeyBoundaryAndLoopsAcrossLeadRegions()
+        {
+            var owner = new GameObject("Animation playback test");
+            owner.SetActive(false);
+            try
+            {
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(SkaterTool);
+                var editor = owner.AddComponent<SkaterTool>();
+                var clip = new SkaterPoseClip(SkaterAnimation.RockToFakie);
+                Assert.That(clip.Nudge(0, 1), Is.True);
+                float first = clip.KeySeconds(0);
+                var padding = new Vector2(0.3f, 0.5f);
+                float start = first - padding.x;
+                float end = clip.Duration + padding.y;
+                type.GetField("m_SelectedAnimation", instance).SetValue(editor, SkaterAnimation.RockToFakie);
+                type.GetField("m_RockToFakiePoseClip", instance).SetValue(editor, clip);
+                type.GetField("m_EditingAnimation", instance).SetValue(editor, true);
+                type.GetField("m_AnimationLeadSteps", instance).SetValue(editor, new Vector2Int(3, 5));
+                var advance = type.GetMethod("AdvanceAnimationPlayback", instance);
+                void Advance(float dt) => advance.Invoke(editor, new object[] { dt });
+
+                editor.SeekAnimationTime(clip.Duration * 0.5f);
+                editor.ToggleAnimationPlayback();
+                Assert.That(editor.AnimationClock, Is.EqualTo(start).Within(0.0001f));
+                float firstTick = AnimationTimeline.TimeFraction(first, clip.Duration, padding, first);
+                Assert.That(firstTick, Is.EqualTo(padding.x / (end - start)).Within(0.0001f));
+                Assert.That(AnimationTimeline.TimeAtFraction(firstTick, clip.Duration, padding, first),
+                    Is.EqualTo(first).Within(0.0001f));
+                Advance(padding.x);
+                Assert.That(editor.AnimationClock, Is.EqualTo(first).Within(0.0001f));
+                Assert.That(editor.AnimationStatus.Playing, Is.True);
+                Advance(0.01f);
+                Assert.That(editor.AnimationClock, Is.EqualTo(first + 0.01f).Within(0.0001f));
+
+                editor.ToggleAnimationPlayback();
+                float paused = editor.AnimationClock;
+                editor.ToggleAnimationPlayback();
+                Assert.That(editor.AnimationClock, Is.EqualTo(paused));
+                type.GetField("m_AnimationLoop", instance).SetValue(editor, true);
+                Advance(end - paused + 0.04f);
+                Assert.That(editor.AnimationClock, Is.EqualTo(start + 0.04f).Within(0.0001f));
+                Assert.That(editor.AnimationStatus.Playing, Is.True);
+
+                editor.SeekAnimationTime(first - 0.005f);
+                Assert.That(editor.AnimationStatus.Frame, Is.EqualTo(-1));
+                Assert.That(editor.CanAddAnimationKey, Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AnimationTimelineShowsKeyTicksAndColoredBlendBoundaries()
+        {
+            yield return new EnterPlayMode();
+            var owner = new GameObject("Animation timeline test", typeof(BoxCollider));
+            try
+            {
+                var timeline = owner.AddComponent<AnimationTimeline>();
+                var clip = new SkaterPoseClip(SkaterAnimation.RockToFakie);
+                Vector2 blend = clip.BlendTiming;
+                int leadKey = clip.AddTimelineKey(clip.Start - 0.5f * blend.x);
+                int exitKey = clip.AddTimelineKey(clip.Duration + 0.5f * blend.y);
+                var padding = new Vector2(0.4f, 0.5f);
+                const float width = 7f;
+                timeline.SetTrackWidth(width);
+                timeline.UpdatePosition(clip, 1, clip.Start, -1, padding);
+
+                float X(float time) =>
+                    (AnimationTimeline.TimeFraction(time, clip.Duration, padding, clip.Start) - 0.5f) * width;
+                Renderer Marker(string name) => owner.transform.Find(name).GetComponent<Renderer>();
+                void CheckBoundary(string name, float time, Color color)
+                {
+                    var marker = Marker(name);
+                    Assert.That(marker.enabled, Is.True);
+                    Assert.That(marker.sharedMaterial.color, Is.EqualTo(color));
+                    Assert.That(marker.transform.localPosition.x, Is.EqualTo(X(time)).Within(0.0001f));
+                }
+                CheckBoundary("Blend in start", clip.Start - blend.x, AnimationTimeline.BlendInColor);
+                CheckBoundary("Blend in end", clip.Start, AnimationTimeline.BlendInColor);
+                CheckBoundary("Blend out start", clip.Duration, AnimationTimeline.BlendOutColor);
+                CheckBoundary("Blend out end", clip.Duration + blend.y, AnimationTimeline.BlendOutColor);
+
+                var keys = owner.GetComponentsInChildren<Renderer>()
+                    .Where(renderer => renderer.name == "Keyframe tick").ToArray();
+                var regularKey = keys[clip.FirstCoreKey + 1];
+                foreach (int key in new[] { leadKey, exitKey })
+                {
+                    Assert.That(keys[key].enabled, Is.True);
+                    Assert.That(keys[key].sharedMaterial, Is.SameAs(regularKey.sharedMaterial));
+                    Assert.That(keys[key].transform.localScale, Is.EqualTo(regularKey.transform.localScale));
+                    Assert.That(keys[key].transform.localPosition.x, Is.EqualTo(X(clip.KeySeconds(key))).Within(0.0001f));
+                }
+
+                timeline.UpdatePosition(clip, 1, clip.Start, -1, blend * 0.75f);
+                Assert.That(Marker("Blend in start").enabled, Is.False);
+                Assert.That(Marker("Blend out end").enabled, Is.False);
+                Assert.That(Marker("Blend in end").enabled, Is.True);
+                Assert.That(Marker("Blend out start").enabled, Is.True);
+            }
+            finally
+            {
+                Object.Destroy(owner);
+            }
+            yield return new ExitPlayMode();
+        }
+
+        [Test]
         public void AnimationTimelineUsesClipTimingAndSelectsNearestKeys()
         {
             foreach (var animation in (SkaterAnimation[])System.Enum.GetValues(typeof(SkaterAnimation)))
@@ -718,8 +960,150 @@ namespace TiltBrush
             }
             var idle = new SkaterPoseClip(SkaterAnimation.Idle);
             Assert.That(idle.TimelinePosition(idle.KeySeconds(idle.KeyCount - 1)), Is.EqualTo(0.75f));
-            Assert.That(SkaterTool.AdjacentAnimation(SkaterAnimation.Ollie, -1), Is.EqualTo(SkaterAnimation.BacksideAir));
-            Assert.That(SkaterTool.AdjacentAnimation(SkaterAnimation.BacksideAir, 1), Is.EqualTo(SkaterAnimation.Ollie));
+            Assert.That(SkaterTool.AdjacentAnimation(SkaterAnimation.Ollie, -1), Is.EqualTo(SkaterAnimation.TailTap));
+            Assert.That(SkaterTool.AdjacentAnimation(SkaterAnimation.BacksideAir, 1), Is.EqualTo(SkaterAnimation.RockToFakie));
+            Assert.That(SkaterTool.AdjacentAnimation(SkaterAnimation.RockToFakie, 1), Is.EqualTo(SkaterAnimation.TailTap));
+            Assert.That(SkaterTool.AdjacentAnimation(SkaterAnimation.TailTap, 1), Is.EqualTo(SkaterAnimation.Ollie));
+        }
+
+        [Test]
+        public void AnimationKeyClipboardAndHistoryOnlyOverwriteOnSave()
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            const string preference = "Skater.TailTapPoseClip.v1";
+            bool hadPreference = PlayerPrefs.HasKey(preference);
+            string previous = PlayerPrefs.GetString(preference);
+            var owner = new GameObject("Animation history test");
+            owner.SetActive(false);
+            try
+            {
+                var tool = owner.AddComponent<SkaterTool>();
+                var type = typeof(SkaterTool);
+                var clip = new SkaterPoseClip(SkaterAnimation.TailTap);
+                var joint = SkaterPoseTarget.BackFoot;
+                var edit = new SkaterPoseOffset
+                {
+                    Position = new Vector3(0.14f, 0.025f, 0f),
+                    Rotation = Quaternion.Euler(8f, 20f, -4f),
+                };
+                clip.Set(0, joint, edit);
+                type.GetField("m_TailTapPoseClip", instance).SetValue(tool, clip);
+                type.GetField("m_SelectedAnimation", instance).SetValue(tool, SkaterAnimation.TailTap);
+                type.GetField("m_EditingAnimation", instance).SetValue(tool, true);
+                PlayerPrefs.SetString(preference, JsonUtility.ToJson(clip));
+
+                tool.CopyAnimationKey();
+                tool.StepAnimationKey(1);
+                float time = clip.KeySeconds(1);
+                tool.PasteAnimationKey();
+                Assert.That(tool.EditorPoseClip.Get(1, joint).Position, Is.EqualTo(edit.Position));
+                Assert.That(tool.EditorPoseClip.Get(1, joint).Rotation, Is.EqualTo(edit.Rotation));
+                Assert.That(tool.EditorPoseClip.KeySeconds(1), Is.EqualTo(time));
+                Assert.That(tool.AnimationEditActions.Save, Is.True);
+                Assert.That(SkaterPoseClip.Load(PlayerPrefs.GetString(preference), SkaterAnimation.TailTap)
+                    .Get(1, joint).Position, Is.EqualTo(Vector3.zero));
+
+                tool.UndoAnimationEdit();
+                Assert.That(tool.EditorPoseClip.Get(1, joint).Position, Is.EqualTo(Vector3.zero));
+                Assert.That(tool.AnimationEditActions.Save, Is.False);
+                tool.RedoAnimationEdit();
+                Assert.That(tool.EditorPoseClip.Get(1, joint).Position, Is.EqualTo(edit.Position));
+
+                tool.SaveAnimation();
+                Assert.That(tool.AnimationEditActions.Save, Is.False);
+                var saved = SkaterPoseClip.Load(PlayerPrefs.GetString(preference), SkaterAnimation.TailTap);
+                Assert.That(saved.Get(1, joint).Position, Is.EqualTo(edit.Position));
+                Assert.That(saved.KeySeconds(1), Is.EqualTo(time));
+
+                tool.UndoAnimationEdit();
+                Assert.That(tool.AnimationEditActions.Save, Is.True);
+                int count = tool.EditorPoseClip.KeyCount;
+                tool.AddAnimationKey();
+                Assert.That(tool.EditorPoseClip.KeyCount, Is.EqualTo(count + 1));
+                Assert.That(tool.AnimationEditActions.Redo, Is.False);
+                tool.UndoAnimationEdit();
+                Assert.That(tool.EditorPoseClip.KeyCount, Is.EqualTo(count));
+            }
+            finally
+            {
+                if (hadPreference)
+                    PlayerPrefs.SetString(preference, previous);
+                else
+                    PlayerPrefs.DeleteKey(preference);
+                PlayerPrefs.Save();
+                Object.DestroyImmediate(owner);
+            }
+        }
+
+        [Test]
+        public void AnimationRingCursorAndTrackballFollowTheDragGeometry()
+        {
+            var center = new Vector3(4f, 2f, 7f);
+            Vector3 axis = new Vector3(0.25f, 0.8f, -0.35f).normalized;
+            Vector3 start = Vector3.Cross(Vector3.forward, axis).normalized;
+            const float radius = 2f;
+            var cursor = SkaterTool.AnimationRingCursor(center, start, axis, radius, -124f) - center;
+            Assert.That(cursor.magnitude, Is.EqualTo(radius).Within(0.0001f));
+            Assert.That(Vector3.Dot(cursor, axis), Is.EqualTo(0f).Within(0.0001f));
+            Assert.That(Vector3.SignedAngle(start, cursor, axis), Is.EqualTo(-124f).Within(0.001f));
+
+            var surface = SkaterTool.AnimationTrackballVector(new Vector3(0.8f, 0.6f), radius, Vector3.forward);
+            Assert.That(surface.magnitude, Is.EqualTo(1f).Within(0.0001f));
+            var turn = Quaternion.FromToRotation(Vector3.forward, surface);
+            Assert.That(Mathf.Abs(turn.x), Is.GreaterThan(0.1f));
+            Assert.That(Mathf.Abs(turn.y), Is.GreaterThan(0.1f));
+            Assert.That(SkaterTool.AnimationTrackballVector(Vector3.right * 5f, radius, Vector3.forward),
+                Is.EqualTo(Vector3.right));
+        }
+
+        [TestCase(0, 1f)]
+        [TestCase(1, 1f)]
+        [TestCase(0, 0.5f)]
+        [TestCase(1, 0.5f)]
+        public void AnimationTruckPivotStaysFixedInTheDisplayedPose(int truck, float weight)
+        {
+            var rolling = new SkaterPoseOffset { Position = Vector3.back * 0.14f, Rotation = Quaternion.Euler(3f, -9f, 4f) };
+            var start = new SkaterPoseOffset { Position = new Vector3(1f, 0.7f, -0.1f), Rotation = Quaternion.Euler(-11f, 9f, 37f) };
+            var changed = SkaterTool.RotateBoardAroundTruck(start, Quaternion.Euler(40f, -15f, 5f), truck, weight, rolling.Rotation);
+            var axle = SkaterTool.TruckAxlePosition(truck);
+            Vector3 Position(SkaterPoseOffset pose)
+            {
+                var shown = SkaterPoseOffset.Blend(rolling, pose, weight);
+                return shown.Position + shown.Rotation * axle;
+            }
+            Assert.That(Vector3.Distance(Position(start), Position(changed)), Is.LessThan(0.0001f));
+        }
+
+        [Test]
+        public void RockRampPitchFollowsTheFaceAndPreservesCopingContact()
+        {
+            var clip = new SkaterPoseClip(SkaterAnimation.RockToFakie);
+            Vector3 referenceNormal = new Vector3(0f, 0.45f, -0.893f).normalized;
+            Vector3 shallow = Quaternion.AngleAxis(28f, Vector3.right) * referenceNormal;
+            Vector3 steep = Quaternion.AngleAxis(-22f, Vector3.right) * referenceNormal;
+            var pitch = new Vector2(SkaterTool.RockRampPitch(shallow), SkaterTool.RockRampPitch(steep));
+            Assert.That(Vector3.Angle(SkaterTool.RockRampRotation(clip, clip.Start, pitch) * referenceNormal, shallow),
+                Is.LessThan(0.05f));
+            Assert.That(Vector3.Angle(SkaterTool.RockRampRotation(clip, clip.Duration, pitch) * referenceNormal, steep),
+                Is.LessThan(0.05f));
+            Assert.That(SkaterTool.RockRampRotation(clip, clip.RockContactSeconds.Value, pitch), Is.EqualTo(Quaternion.identity));
+            const float lipAngle = 1.1f;
+            var lip = SkaterTool.AnimationRampProfile(lipAngle, lipAngle, 0.95f);
+            var below = SkaterTool.AnimationRampProfile(lipAngle, lipAngle - 0.01f, 0.95f);
+            Assert.That(lip, Is.EqualTo(Vector3.zero));
+            Assert.That(Vector3.Angle(lip - below, new Vector3(0f, Mathf.Sin(lipAngle), Mathf.Cos(lipAngle))),
+                Is.LessThan(0.5f));
+        }
+
+        [Test]
+        public void AnimationGizmoClampsOnlyTheSelectedAxis()
+        {
+            var start = new Vector3(-0.2f, 0.6f, 0.7f);
+            var end = SkaterTool.ApplySingleAxisOffset(start, new Vector3(5f, 0.4f, -0.6f), 0);
+            Assert.That(end.x, Is.GreaterThan(start.x));
+            Assert.That(end.y, Is.EqualTo(start.y));
+            Assert.That(end.z, Is.EqualTo(start.z));
+            Assert.That(end.magnitude, Is.LessThanOrEqualTo(1.25001f));
         }
 
         [Test]
@@ -733,9 +1117,12 @@ namespace TiltBrush
             float oldTime = roll.KeySeconds(1);
             float oldPhase = roll.KeyPhase(1);
             Assert.That(roll.Nudge(1, 1), Is.True);
-            Assert.That(roll.KeySeconds(1), Is.EqualTo(oldTime + 0.10f).Within(0.0001f));
+            Assert.That(roll.KeySeconds(1), Is.EqualTo(oldTime + 0.05f).Within(0.0001f));
             Assert.That(roll.KeyPhase(1), Is.EqualTo(oldPhase));
-            Assert.That(roll.Nudge(1, 1), Is.False, "The key cannot cross its neighbor");
+            var crowded = roll.Clone();
+            Assert.That(crowded.Nudge(1, 1), Is.True);
+            Assert.That(crowded.Nudge(1, 1), Is.True);
+            Assert.That(crowded.Nudge(1, 1), Is.False, "The key cannot cross its neighbor");
 
             float time = roll.InsertionTime(1);
             var atInsertion = roll.SampleSeconds(time, joint);
@@ -745,7 +1132,7 @@ namespace TiltBrush
             Assert.That(roll.AddKey(time), Is.EqualTo(-1));
             var restored = SkaterPoseClip.Load(JsonUtility.ToJson(roll), SkaterAnimation.Push);
             Assert.That(restored.KeyCount, Is.EqualTo(originalCount + 1));
-            Assert.That(restored.KeySeconds(1), Is.EqualTo(oldTime + 0.10f).Within(0.0001f));
+            Assert.That(restored.KeySeconds(1), Is.EqualTo(oldTime + 0.05f).Within(0.0001f));
             Assert.That(restored.KeySeconds(key), Is.EqualTo(time).Within(0.0001f));
             Assert.That(restored.Get(key, joint).Position, Is.EqualTo(atInsertion.Position));
             Assert.That(restored.DeleteKey(key), Is.True);
@@ -784,6 +1171,303 @@ namespace TiltBrush
                 Assert.That(((SkaterPoseOffset)offset.Invoke(tool, args)).Position, Is.EqualTo(edit.Position));
                 spin.SetValue(tool, 1f);
                 Assert.That(((SkaterPoseOffset)offset.Invoke(tool, args)).Position, Is.EqualTo(Vector3.zero));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+            }
+        }
+
+        [Test]
+        public void AnimationSelectionRectangleUsesProjectedHandleCenters()
+        {
+            var view = new GameObject("Animation selection camera");
+            try
+            {
+                var camera = view.AddComponent<Camera>();
+                Vector2 first = new(0.72f, 0.82f);
+                Vector2 last = new(0.33f, 0.25f);
+                Rect box = SkaterTool.SelectionRectangle(first, last);
+                Vector3 aim = camera.ViewportToWorldPoint(new Vector3(first.x, first.y, 10f));
+                Vector3 controller = new(0.6f, -0.4f, 0.5f);
+                Assert.That(SkaterTool.TryProjectSelectionAim(camera, new Ray(controller, aim - controller),
+                    10f, out var projected), Is.True);
+                Assert.That(Vector2.Distance(projected, first), Is.LessThan(0.0001f));
+                Assert.That(SkaterTool.SelectionRectangleContains(box, new Vector3(0.5f, 0.5f, 7f)), Is.True);
+                Assert.That(SkaterTool.SelectionRectangleContains(box, new Vector3(0.5f, 0.5f, 23f)), Is.True);
+                Assert.That(SkaterTool.SelectionRectangleContains(box, new Vector3(0.5f, 0.5f, -2f)), Is.False);
+                Assert.That(SkaterTool.SelectionRectangleContains(box, new Vector3(0.8f, 0.5f, 7f)), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(view);
+            }
+        }
+
+        [Test]
+        public void RockKeysCarryMotionThroughAnUnevenlySpacedPose()
+        {
+            var clip = new SkaterPoseClip(SkaterAnimation.RockToFakie);
+            while (clip.KeyCount > 3)
+                clip.DeleteKey(clip.KeyCount - 1);
+
+            for (int i = 0; i < clip.KeyCount; i++)
+            {
+                float seconds = clip.KeySeconds(i);
+                var position = Vector3.forward * seconds;
+                var rotation = Quaternion.Euler(0f, seconds * 90f, 0f);
+                // An equivalent quaternion with the opposite sign must not change the rotation path.
+                if (i == 1)
+                    rotation = rotation.Negated();
+                clip.SetRockRoot(i, new Pose(position, rotation));
+                clip.Set(i, SkaterPoseTarget.Board, new SkaterPoseOffset { Position = position, Rotation = rotation });
+            }
+
+            float time = clip.KeySeconds(1);
+            const float dt = 0.0005f;
+            var key = clip.SampleRockRoot(time);
+            Assert.That(key.position, Is.EqualTo(Vector3.forward * time));
+            foreach (float direction in new[] { -1f, 1f })
+            {
+                float step = direction * dt;
+                var root = clip.SampleRockRoot(time + step);
+                var board = clip.SampleSeconds(time + step, SkaterPoseTarget.Board);
+                Assert.That(board.Position, Is.EqualTo(root.position));
+                Assert.That(Quaternion.Angle(board.Rotation, root.rotation), Is.LessThan(0.01f));
+                Assert.That((root.position.z - key.position.z) / step, Is.EqualTo(1f).Within(0.03f));
+                var turn = Quaternion.Inverse(key.rotation) * root.rotation;
+                float yaw = Mathf.DeltaAngle(0f, turn.eulerAngles.y);
+                Assert.That(yaw / step, Is.EqualTo(90f).Within(2f));
+            }
+        }
+
+        [Test]
+        public void RockBlendKeysContributeAtTheirPartialPoseWeight()
+        {
+            var clip = new SkaterPoseClip(SkaterAnimation.RockToFakie);
+            var preview = typeof(SkaterTool).GetMethod("PreviewLiveRock", BindingFlags.Static | BindingFlags.NonPublic);
+            float lead = clip.RockBlendTiming.x;
+            float time = clip.Start - 0.5f * lead;
+            Pose At() => (Pose)preview.Invoke(null, new object[] { clip, lead + time - clip.Start });
+            var original = At();
+            int key = clip.AddTimelineKey(time);
+            Assert.That(key, Is.EqualTo(0));
+            Assert.That(Vector3.Distance(At().position, original.position), Is.LessThan(0.0001f));
+            var authored = clip.RockRootKey(key);
+            var correction = new Vector3(0.04f, 0.12f, -0.03f);
+            clip.SetRockRoot(key, new Pose(authored.position + correction, authored.rotation));
+            // The half-weight correction is rotated into the approach slope.
+            Assert.That(Vector3.Distance(At().position, original.position), Is.EqualTo(0.5f * correction.magnitude).Within(0.0001f));
+        }
+
+        [TestCase((int)SkaterAnimation.RockToFakie)]
+        [TestCase((int)SkaterAnimation.TailTap)]
+        [TestCase((int)SkaterAnimation.BacksideAir)]
+        public void PreviewSkaterRidesTheFaceAndRunoutOutsideTheTrick(int animationIndex)
+        {
+            var animation = (SkaterAnimation)animationIndex;
+            var owner = new GameObject("Ramp preview test");
+            owner.SetActive(false);
+            try
+            {
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(SkaterTool);
+                var tool = owner.AddComponent<SkaterTool>();
+                var clip = new SkaterPoseClip(animation);
+                type.GetField("m_SelectedAnimation", instance).SetValue(tool, animation);
+                type.GetField("m_OlliePoseClip", instance).SetValue(tool, new SkaterPoseClip());
+                type.GetField("m_" + animation + "PoseClip", instance).SetValue(tool, clip);
+                type.GetField("m_EditingAnimation", instance).SetValue(tool, true);
+                type.GetField("m_AnimationStage", instance).SetValue(tool, TrTransform.identity);
+                var clock = type.GetField("m_AnimationEditorClock", instance);
+                var transform = type.GetMethod("AnimationPreviewTransform", instance);
+                Vector3 normal = (Vector3)type.GetProperty("PreviewRampNormal", instance).GetValue(tool);
+
+                Pose At(float seconds)
+                {
+                    clock.SetValue(tool, seconds);
+                    var (position, rotation) = ((Vector3, Quaternion))transform.Invoke(tool, null);
+                    return new Pose(position / App.METERS_TO_UNITS, rotation);
+                }
+
+                foreach (float time in new[] { clip.Start - 1.2f, clip.Start - 0.28f, clip.Start - 0.15f,
+                    clip.Duration + 0.15f, clip.Duration + 0.28f, clip.Duration + 1.2f })
+                {
+                    var pose = At(time);
+                    float minimum = float.PositiveInfinity;
+                    for (int truck = 0; truck < 2; ++truck)
+                    {
+                        Vector3 axle = pose.position + pose.rotation * SkaterTool.TruckAxlePosition(truck);
+                        minimum = Mathf.Min(minimum, axle.y - SkaterTool.PreviewRampWheelHeight(axle.z, normal));
+                    }
+                    Assert.That(minimum, Is.EqualTo(0f).Within(0.0001f), $"Wheel contact at {time:0.00}s");
+                }
+
+                var flat = At(clip.Start - 1.2f);
+                var approach = At(clip.Start - 0.15f);
+                Assert.That(approach.position.y, Is.GreaterThan(flat.position.y));
+                Assert.That(approach.position.z, Is.GreaterThan(flat.position.z));
+                Assert.That((flat.rotation * Vector3.up).y, Is.EqualTo(1f).Within(0.0001f));
+                Assert.That((approach.rotation * Vector3.up).y, Is.LessThan(0.99f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+            }
+        }
+
+        [Test]
+        public void PreviewRampClearsAPenetratingBoardAndKeepsAirborneKeys()
+        {
+            Vector3 normal = new Vector3(0f, 0.45f, -0.893f).normalized;
+            var rolling = SkaterTool.PreviewRampRidePose(normal, 0.48f, noseUphill: true);
+            var sunk = new Pose(rolling.position - Vector3.up * 0.12f, rolling.rotation);
+            var cleared = SkaterTool.FitPreviewRampBoard(sunk, SkaterPoseOffset.Identity, normal);
+            Assert.That(Vector3.Distance(cleared.position, rolling.position), Is.LessThan(0.0001f));
+            var airborne = new Pose(rolling.position + Vector3.up * 0.5f, rolling.rotation);
+            Assert.That(SkaterTool.FitPreviewRampBoard(airborne, SkaterPoseOffset.Identity, normal), Is.EqualTo(airborne));
+        }
+
+        [Test]
+        public void RockHandoffMatchesTheRidingVelocityAtEachBoundary()
+        {
+            var entry = new Pose(new Vector3(0f, 2f, -1f), Quaternion.identity);
+            var key = new Pose(new Vector3(0f, 2.1f, -0.9f), Quaternion.identity);
+            var exit = new Pose(new Vector3(0f, 2f, -1.15f), Quaternion.identity);
+            Vector3 uphill = new Vector3(0f, 1.3f, 0.75f);
+            Vector3 downhill = new Vector3(0f, -1.65f, -0.85f);
+            const float seconds = 0.4f;
+            const float dt = 0.0005f;
+            var timing = new Vector2(0.20f, 0.28f);
+            float end = seconds + timing.x + timing.y;
+
+            var keyVelocity = new SkaterPoseVelocity(new Vector3(0f, 0.35f, 0.45f), Vector3.up);
+            Pose Sample(float t) =>
+                SkaterTool.EvaluateRockHandoff(t, seconds, key, entry, uphill, exit, downhill, timing, keyVelocity);
+            Vector3 Position(float t) => Sample(t).position;
+
+            Assert.That(Vector3.Distance(Position(0f), entry.position), Is.LessThan(0.0001f));
+            Assert.That(Vector3.Distance(Position(timing.x), key.position), Is.LessThan(0.0001f));
+            Assert.That(Vector3.Distance(Position(end), exit.position), Is.LessThan(0.0001f));
+            float beforeKey = timing.x - dt;
+            float afterKey = timing.x + seconds + dt;
+            Assert.That(Vector3.Distance((key.position - Position(beforeKey)) / dt, keyVelocity.Linear), Is.LessThan(0.04f));
+            Assert.That(Vector3.Distance((Position(afterKey) - key.position) / dt, keyVelocity.Linear), Is.LessThan(0.04f));
+            float beforeYaw = Mathf.DeltaAngle(Sample(beforeKey).rotation.eulerAngles.y, 0f);
+            float afterYaw = Mathf.DeltaAngle(0f, Sample(afterKey).rotation.eulerAngles.y);
+            Assert.That(beforeYaw / dt, Is.EqualTo(Mathf.Rad2Deg).Within(1f));
+            Assert.That(afterYaw / dt, Is.EqualTo(Mathf.Rad2Deg).Within(1f));
+            Assert.That(Vector3.Distance((Position(dt) - Position(0f)) / dt, uphill), Is.LessThan(0.04f));
+            Assert.That(Vector3.Distance((Position(end) - Position(end - dt)) / dt, downhill), Is.LessThan(0.04f));
+            Assert.That(Vector3.Distance(Position(-0.2f), entry.position - uphill * 0.2f), Is.LessThan(0.0001f));
+            Assert.That(Vector3.Distance(Position(end + 0.2f), exit.position + downhill * 0.2f), Is.LessThan(0.0001f));
+        }
+
+        [Test]
+        public void RockToFakieWithOneKeyHoldsItsPoseAndOmitsCopingContact()
+        {
+            var animation = SkaterAnimation.RockToFakie;
+            var clip = new SkaterPoseClip(animation);
+            while (clip.KeyCount > 1)
+                Assert.That(clip.DeleteKey(clip.KeyCount - 1), Is.True);
+
+            // A legacy clip with the Approach key has no baked root fields.
+            string legacy = System.Text.RegularExpressions.Regex.Replace(JsonUtility.ToJson(clip),
+                @",""m_HasRockRootKeys"":true", "");
+            clip = SkaterPoseClip.Load(legacy, animation);
+            Assert.That(clip.RockContactSeconds, Is.Null);
+            Assert.That(clip.RockBlendTiming.x, Is.EqualTo(0.12f).Within(0.0001f));
+            Assert.That(clip.RockBlendTiming.y, Is.EqualTo(0.12f).Within(0.0001f));
+            clip.NudgeRockBlend(0, 1);
+            clip.NudgeRockBlend(1, -1);
+            clip = SkaterPoseClip.Load(JsonUtility.ToJson(clip), animation);
+            var blend = clip.RockBlendTiming;
+            Assert.That(blend.x, Is.EqualTo(0.14f).Within(0.0001f));
+            Assert.That(blend.y, Is.EqualTo(0.10f).Within(0.0001f));
+            var first = clip.SampleRockRoot(0f);
+            Assert.That(first, Is.EqualTo(SkaterTool.PreviewCopingStallPose(SkaterTool.CopingMove.RockToFakie, 0f)));
+            Assert.That(clip.SampleRockRoot(clip.Duration), Is.EqualTo(first));
+            float secondTime = clip.Duration;
+            int key = clip.AddKey(secondTime);
+            Assert.That(clip.SampleRockRoot(secondTime), Is.EqualTo(first));
+            Assert.That(clip.RockContactSeconds, Is.Null);
+            var joint = SkaterPoseTarget.Board;
+            var authored = new SkaterPoseOffset { Position = Vector3.up * 0.12f, Rotation = Quaternion.Euler(10f, 0f, 0f) };
+            clip.Set(key, joint, authored);
+
+            var owner = new GameObject("Rock to Fakie test");
+            owner.SetActive(false);
+            try
+            {
+                var editor = owner.AddComponent<SkaterTool>();
+                var rider = owner.AddComponent<SkaterTool>();
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(SkaterTool);
+                type.GetField("m_RockToFakiePoseClip", instance).SetValue(editor, clip);
+                rider.LoadAnimationClips(editor);
+                type.GetField("m_StallMove", instance).SetValue(rider, SkaterTool.CopingMove.RockToFakie);
+                var entrance = new Vector3(1f, 2f, 3f);
+                var reentry = new Vector3(4f, 5f, 6f);
+                type.GetField("m_StallInward", instance).SetValue(rider, Vector3.back);
+                type.GetField("m_StallNormal", instance).SetValue(rider, Vector3.up);
+                type.GetField("m_StallStart", instance).SetValue(rider, Quaternion.identity);
+                type.GetField("m_StallEntrance", instance).SetValue(rider, entrance);
+                type.GetField("m_StallExit", instance).SetValue(rider, reentry);
+                var evaluate = type.GetMethod("EvaluateRockStallPose", instance);
+                Pose At(float seconds) => (Pose)evaluate.Invoke(rider, new object[] { seconds });
+                Assert.That(At(0f).position, Is.EqualTo(entrance));
+                var firstKey = At(blend.x);
+                var lastKey = At(blend.x + secondTime);
+                Assert.That(Vector3.Distance(firstKey.position, lastKey.position), Is.LessThan(0.0001f));
+                Assert.That(Vector3.Distance(At(blend.x + clip.Duration + blend.y).position,
+                    reentry), Is.LessThan(0.0001f));
+
+                type.GetField("m_StallTime", instance).SetValue(rider, blend.x + secondTime);
+                var offset = (SkaterPoseOffset)type.GetMethod("AnimationOffset", instance).Invoke(rider, new object[] { joint });
+                Assert.That(offset.Position, Is.EqualTo(authored.Position));
+                Assert.That(Quaternion.Angle(offset.Rotation, authored.Rotation), Is.LessThan(0.05f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CopingClipEditsApplyAtTheRecordedContactKey(bool tail)
+        {
+            var animation = tail ? SkaterAnimation.TailTap : SkaterAnimation.RockToFakie;
+            var move = tail ? SkaterTool.CopingMove.TailStall : SkaterTool.CopingMove.RockToFakie;
+            string field = tail ? "m_TailTapPoseClip" : "m_RockToFakiePoseClip";
+            var clip = new SkaterPoseClip(animation);
+            const int contact = 2;
+            Assert.That(clip.KeyPhase(contact), Is.EqualTo(SkaterTool.CopingContactPhase));
+            var joint = SkaterPoseTarget.Board;
+            var edit = new SkaterPoseOffset { Position = new Vector3(0.01f, 0.02f, 0.03f), Rotation = Quaternion.identity };
+            clip.Set(contact, joint, edit);
+            var saved = SkaterPoseClip.Load(JsonUtility.ToJson(clip), animation);
+            var owner = new GameObject("Coping clip test");
+            owner.SetActive(false);
+            try
+            {
+                var tool = owner.AddComponent<SkaterTool>();
+                var type = typeof(SkaterTool);
+                const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+                type.GetField("m_OlliePoseClip", instance).SetValue(tool, new SkaterPoseClip());
+                type.GetField(field, instance).SetValue(tool, saved);
+                type.GetField("m_StallMove", instance).SetValue(tool, move);
+                type.GetField("m_StallTime", instance).SetValue(tool,
+                    saved.KeySeconds(contact) + (tail ? 0f : SkaterTool.RockHandoffSeconds));
+                var offset = (SkaterPoseOffset)type.GetMethod("AnimationOffset", instance).Invoke(tool, new object[] { joint });
+                Assert.That(Vector3.Distance(offset.Position, edit.Position), Is.LessThan(0.001f));
+                var pose = tail ? SkaterTool.PreviewCopingStallPose(move, SkaterTool.CopingContactPhase)
+                    : saved.SampleRockRoot(saved.RockContactSeconds.Value);
+                if (tail)
+                    Assert.That(Vector3.Distance(SkaterTool.DropInBoardCenter(Vector3.zero, pose.rotation, 1f), pose.position),
+                        Is.LessThan(0.001f));
+                else
+                    Assert.That(pose.position.magnitude, Is.LessThan(0.01f));
             }
             finally
             {
@@ -1570,7 +2254,7 @@ namespace TiltBrush
                 body.linearVelocity = Vector3.forward * 18f;
                 Physics.SyncTransforms();
                 Assert.That((bool)type.GetMethod("HasRiderClearance", instance).Invoke(tool,
-                    new object[] { new Vector3(0f, 0.47f, 24f), Quaternion.identity }), Is.False);
+                    new object[] { new Vector3(0f, 0.47f, 24f), Quaternion.identity, 0f }), Is.False);
                 for (int frame = 0; frame < 20; ++frame)
                     step.Invoke(tool, null);
                 Assert.That(body.position.z, Is.LessThan(23.2f), "The torso should hit the beam before the board enters beneath it");
@@ -1653,15 +2337,21 @@ namespace TiltBrush
             var panel = prefab.GetComponent<SnapSettingsPanel>();
             var fields = new SerializedObject(panel);
             var grid = (TextActionButton)fields.FindProperty("m_ShowGridButton").objectReferenceValue;
+            var origin = (TextActionButton)fields.FindProperty("m_ShowOriginButton").objectReferenceValue;
             var height = (TextActionButton)fields.FindProperty("m_ShowHeightButton").objectReferenceValue;
 
             Assert.That(grid, Is.Not.Null);
+            Assert.That(origin, Is.Not.Null);
             Assert.That(height, Is.Not.Null);
             Assert.That(grid.m_ButtonLabel, Is.EqualTo("Show Grid"));
+            Assert.That(origin.m_ButtonLabel, Is.EqualTo("Show Origin"));
             Assert.That(height.m_ButtonLabel, Is.EqualTo("Height On"));
             Assert.That(grid.transform.localPosition.x, Is.EqualTo(height.transform.localPosition.x));
-            Assert.That(grid.transform.localPosition.y, Is.GreaterThan(height.transform.localPosition.y));
-            foreach (var (button, method) in new[] { (grid, nameof(SnapSettingsPanel.ToggleShowGrid)), (height, nameof(SnapSettingsPanel.ToggleShowHeight)) })
+            Assert.That(origin.transform.localPosition.x, Is.EqualTo(grid.transform.localPosition.x));
+            Assert.That(grid.transform.localPosition.y, Is.GreaterThan(origin.transform.localPosition.y));
+            Assert.That(origin.transform.localPosition.y, Is.GreaterThan(height.transform.localPosition.y));
+            foreach (var (button, method) in new[] { (grid, nameof(SnapSettingsPanel.ToggleShowGrid)),
+                (origin, nameof(SnapSettingsPanel.ToggleShowOrigin)), (height, nameof(SnapSettingsPanel.ToggleShowHeight)) })
             {
                 var call = new SerializedObject(button).FindProperty("m_Action.m_PersistentCalls.m_Calls").GetArrayElementAtIndex(0);
                 Assert.That(call.FindPropertyRelative("m_Target").objectReferenceValue, Is.EqualTo(panel));
@@ -1671,6 +2361,7 @@ namespace TiltBrush
             var snapPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/SnapSettingsPanel.prefab");
             var snapFields = new SerializedObject(snapPrefab.GetComponent<SnapSettingsPanel>());
             Assert.That(snapFields.FindProperty("m_ShowGridButton").objectReferenceValue, Is.Null);
+            Assert.That(snapFields.FindProperty("m_ShowOriginButton").objectReferenceValue, Is.Null);
             Assert.That(snapFields.FindProperty("m_ShowHeightButton").objectReferenceValue, Is.Null);
             Assert.That(snapPrefab.transform.Find("Mesh/Decrease Floor Height"), Is.Null);
             Assert.That(snapPrefab.transform.Find("Mesh/Increase Floor Height"), Is.Null);
@@ -1845,6 +2536,36 @@ namespace TiltBrush
         }
 
         [Test]
+        public void AnimationEditorWindowAcquiresAControllerHitBeyondCarouselReach()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/AnimationEditorPanel.prefab");
+            var instance = Object.Instantiate(prefab);
+            try
+            {
+                var panel = instance.GetComponent<AnimationEditorPanel>();
+                panel.ResizeWindow(GrabWidget.Axis.X, 3f);
+                instance.transform.SetPositionAndRotation(new Vector3(10f, 0f, 8f), Quaternion.identity);
+                Physics.SyncTransforms();
+
+                var edge = instance.transform.TransformPoint(new Vector3(-panel.WindowDimensions.x * 0.45f, 0f, 0f));
+                var controller = new Vector3(edge.x, edge.y, 0f);
+                var ray = new Ray(controller, Vector3.forward);
+                Assert.That(panel.RaycastController(ray, out var hit), Is.True);
+                Assert.That(hit.distance, Is.GreaterThan(4f));
+
+                // Reacquire straight from empty space without touching a fixed panel.
+                var miss = new Ray(controller + Vector3.up * 10f, Vector3.forward);
+                Assert.That(panel.RaycastController(miss, out _), Is.False);
+                Assert.That(panel.RaycastController(ray, out _), Is.True);
+                Assert.That(panel.RaycastController(new Ray(edge + Vector3.forward, Vector3.back), out _), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(instance);
+            }
+        }
+
+        [Test]
         public void AnimationEditorWindowReflowsWithoutStretchingControls()
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/AnimationEditorPanel.prefab");
@@ -1868,25 +2589,47 @@ namespace TiltBrush
                 var originalButtonScale = previous.localScale;
                 var originalBorder = pane.Find("Border").localScale;
 
-                panel.ResizeWindow(GrabWidget.Axis.X, 2.25f);
+                Assert.That(originalSize.x, Is.EqualTo(4f * 1.96f).Within(0.001f));
+                panel.ResizeWindow(GrabWidget.Axis.X, 1.5f);
 
-                Assert.That(panel.WindowDimensions.x, Is.EqualTo(originalSize.x * 2.25f).Within(0.001f));
+                Assert.That(panel.WindowDimensions.x, Is.EqualTo(originalSize.x * 1.5f).Within(0.001f));
                 Assert.That(panel.WindowDimensions.y, Is.EqualTo(originalSize.y));
                 Assert.That(previous.localScale, Is.EqualTo(originalButtonScale));
                 Assert.That(instance.transform.localScale, Is.EqualTo(prefab.transform.localScale));
-                Assert.That(previous.localPosition.y, Is.EqualTo(move.localPosition.y));
-                Assert.That(previous.localPosition.x, Is.LessThan(move.localPosition.x));
+                Assert.That(previous.localPosition.y, Is.GreaterThan(move.localPosition.y));
+                Assert.That(previous.localPosition.y, Is.EqualTo(pane.Find("Play").localPosition.y));
+                Assert.That(previous.localPosition.y, Is.EqualTo(pane.Find("0.05s >").localPosition.y));
+                Assert.That(previous.localPosition.x, Is.LessThan(pane.Find("Play").localPosition.x));
+                foreach (string name in new[] { "Loop", "Add Key", "Delete Key", "Copy Key", "Paste Key", "< 0.05s" })
+                    Assert.That(pane.Find(name).localPosition.y, Is.EqualTo(previous.localPosition.y));
+                foreach (string name in new[] { "Select", "Rotate", "Undo", "Redo" })
+                    Assert.That(pane.Find(name).localPosition.y, Is.EqualTo(move.localPosition.y));
+                Assert.That(pane.Find("Onion Skin").localPosition.y, Is.LessThan(move.localPosition.y));
+                Assert.That(pane.Find("Onion Skin").localPosition.x, Is.EqualTo(0f));
+                Assert.That(pane.Find("Save").localPosition.y, Is.LessThan(pane.Find("Onion Skin").localPosition.y));
+                Assert.That(pane.Find("Done"), Is.Null);
+                var leadIn = pane.Find("Less Lead In").localPosition;
+                var leadOut = pane.Find("More Lead Out").localPosition;
+                Assert.That(leadIn.y, Is.GreaterThan(previous.localPosition.y));
+                Assert.That(leadIn.y, Is.EqualTo(leadOut.y));
+                Assert.That(leadIn.x, Is.LessThan(previous.localPosition.x));
+                Assert.That(leadOut.x, Is.GreaterThan(pane.Find("Paste Key").localPosition.x));
                 Assert.That(character.localScale, Is.EqualTo(originalCharacterScale));
-                Assert.That(character.localPosition.y, Is.LessThan(animation.localPosition.y));
                 Assert.That(character.localPosition.y, Is.GreaterThan(characterHeight.localPosition.y));
-                Assert.That(characterHeight.localPosition.y, Is.GreaterThan(keyframe.localPosition.y));
+                Assert.That(characterHeight.localPosition.y, Is.GreaterThan(animation.localPosition.y));
+                Assert.That(character.localPosition.x, Is.EqualTo(0f));
+                Assert.That(characterHeight.localPosition.x, Is.LessThan(0f));
+                Assert.That(pane.Find("Smaller Targets").localPosition.x, Is.GreaterThan(0f));
+                Assert.That(pane.Find("Larger Targets").localPosition.y, Is.EqualTo(characterHeight.localPosition.y));
+                Assert.That(animation.localPosition.x, Is.EqualTo(0f));
+                Assert.That(animation.localPosition.y, Is.GreaterThan(keyframe.localPosition.y));
                 Assert.That(lowerHeight.localPosition.y, Is.EqualTo(characterHeight.localPosition.y));
                 Assert.That(raiseHeight.localPosition.y, Is.EqualTo(characterHeight.localPosition.y));
                 Assert.That((characterHeight.localScale, lowerHeight.localScale, raiseHeight.localScale),
                     Is.EqualTo(originalHeightScales));
                 Assert.That(pane.Find("Previous Character").localPosition.y, Is.EqualTo(character.localPosition.y));
                 Assert.That(pane.Find("Next Character").localPosition.y, Is.EqualTo(character.localPosition.y));
-                Assert.That(pane.Find("Border").localScale.x, Is.EqualTo(originalBorder.x * 2.25f).Within(0.001f));
+                Assert.That(pane.Find("Border").localScale.x, Is.EqualTo(originalBorder.x * 1.5f).Within(0.001f));
                 Assert.That(((BoxCollider)panel.GetCollider()).size.x, Is.EqualTo(
                     originalGripSize.x + panel.WindowDimensions.x - originalSize.x).Within(0.001f));
 
@@ -1898,17 +2641,43 @@ namespace TiltBrush
 
                 panel.ResizeWindow(GrabWidget.Axis.X, 0.20f);
                 Assert.That(panel.WindowDimensions.y, Is.EqualTo(compactHeight));
-                Assert.That(previous.localPosition.y, Is.EqualTo(move.localPosition.y),
-                    "The grip stops at the minimum width for the short two-column layout");
+                Assert.That(panel.WindowDimensions.x, Is.EqualTo(6.10f).Within(0.001f),
+                    "The grip stops where the single editing row still fits");
 
                 panel.ResizeWindow(GrabWidget.Axis.Y, 1.70f);
                 panel.ResizeWindow(GrabWidget.Axis.X, 0.20f);
-                Assert.That(panel.WindowDimensions.x, Is.EqualTo(originalSize.x).Within(0.001f));
+                Assert.That(panel.WindowDimensions.x, Is.EqualTo(6.10f).Within(0.001f));
                 Assert.That(previous.localPosition.y, Is.GreaterThan(move.localPosition.y));
                 Assert.That(previous.localScale, Is.EqualTo(originalButtonScale));
             }
             finally
             {
+                Object.DestroyImmediate(instance);
+            }
+        }
+
+        [Test]
+        public void AnimationEditorWindowCanBeGrippedByContactOrByAiming()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Panels/AnimationEditorPanel.prefab");
+            var instance = Object.Instantiate(prefab);
+            var hand = new GameObject("Controller");
+            try
+            {
+                var panel = instance.GetComponent<AnimationEditorPanel>();
+                Physics.SyncTransforms();
+                Vector3 forward = panel.transform.forward;
+                hand.transform.SetPositionAndRotation(panel.GetCollider().bounds.center, Quaternion.LookRotation(-forward));
+                Assert.That(panel.CanGripFrom(hand.transform), Is.True);
+
+                hand.transform.position = panel.transform.position - forward * (0.65f * App.METERS_TO_UNITS);
+                Assert.That(panel.CanGripFrom(hand.transform), Is.False);
+                hand.transform.rotation = Quaternion.LookRotation(forward);
+                Assert.That(panel.CanGripFrom(hand.transform), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(hand);
                 Object.DestroyImmediate(instance);
             }
         }

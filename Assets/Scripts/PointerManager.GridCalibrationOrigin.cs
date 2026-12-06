@@ -1,6 +1,7 @@
 // Copyright 2026 The Open Brush Authors
 // SPDX-License-Identifier: Apache-2.0
 
+using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -10,6 +11,7 @@ namespace TiltBrush
     {
         private const float kCalibrationAxisHalfLength = 6f * 0.0254f * App.METERS_TO_UNITS;
         private const float kCalibrationAxisWidth = 0.006f * App.METERS_TO_UNITS;
+        private const float kCalibrationAxisLabelDistance = 0.030f * App.METERS_TO_UNITS;
         private const float kLocatorDepth = 0.9f * App.METERS_TO_UNITS;
         private const int kLocatorRingSegments = 24;
         private static readonly Color[] sm_CalibrationAxisColors =
@@ -19,13 +21,16 @@ namespace TiltBrush
 
         private GameObject m_CalibrationOrigin;
         private Material m_CalibrationOriginMaterial;
+        private Material m_CalibrationLabelMaterial;
         private LineRenderer[] m_CalibrationOriginAxes;
+        private TextMeshPro[] m_CalibrationAxisLabels;
         private LineRenderer m_CalibrationLocator;
 
         private void UpdateGridCalibrationOrigin()
         {
-            if (SketchControlsScript.m_Instance == null || !SketchControlsScript.m_Instance.GridCalibrationActive ||
-                App.Instance == null || App.Scene == null)
+            bool calibrating = SketchControlsScript.m_Instance != null && SketchControlsScript.m_Instance.GridCalibrationActive;
+            if ((!calibrating && !SnapSettingsPanel.ShowOrigin) || App.Instance == null || App.Scene == null ||
+                ViewpointScript.m_Instance == null)
             {
                 if (m_CalibrationOrigin != null && m_CalibrationOrigin.activeSelf)
                     m_CalibrationOrigin.SetActive(false);
@@ -36,15 +41,26 @@ namespace TiltBrush
                 CreateGridCalibrationOrigin();
 
             TrTransform pose = App.Scene.Pose;
+            var head = ViewpointScript.Head;
             for (int axis = 0; axis < m_CalibrationOriginAxes.Length; axis++)
             {
                 Vector3 direction = Vector3.zero;
-                direction[axis] = kCalibrationAxisHalfLength;
+                direction[axis] = 1f;
                 Vector3 offset = pose.rotation * direction;
-                m_CalibrationOriginAxes[axis].SetPosition(0, pose.translation - offset);
-                m_CalibrationOriginAxes[axis].SetPosition(1, pose.translation + offset);
+                m_CalibrationOriginAxes[axis].SetPosition(0, pose.translation - offset * kCalibrationAxisHalfLength);
+                m_CalibrationOriginAxes[axis].SetPosition(1, pose.translation + offset * kCalibrationAxisHalfLength);
+                if (head != null)
+                {
+                    Vector3 labelOffset = offset * (kCalibrationAxisHalfLength + kCalibrationAxisLabelDistance);
+                    m_CalibrationAxisLabels[2 * axis].transform.SetPositionAndRotation(
+                        pose.translation + labelOffset, head.rotation);
+                    m_CalibrationAxisLabels[2 * axis + 1].transform.SetPositionAndRotation(
+                        pose.translation - labelOffset, head.rotation);
+                }
             }
-            UpdateCalibrationLocator(pose.translation);
+            m_CalibrationLocator.enabled = calibrating && head != null;
+            if (m_CalibrationLocator.enabled)
+                UpdateCalibrationLocator(pose.translation);
             if (!m_CalibrationOrigin.activeSelf)
                 m_CalibrationOrigin.SetActive(true);
         }
@@ -57,11 +73,42 @@ namespace TiltBrush
             m_CalibrationOriginMaterial = new Material(shader);
             m_CalibrationOriginMaterial.SetFloat("_Dashed", 0f);
 
-            string[] names = { "X axis", "Y axis", "Z axis" };
+            string[] names = { "X", "Y", "Z" };
             m_CalibrationOriginAxes = new LineRenderer[names.Length];
+            m_CalibrationAxisLabels = new TextMeshPro[2 * names.Length];
             for (int axis = 0; axis < names.Length; axis++)
-                m_CalibrationOriginAxes[axis] = CreateCalibrationLine(names[axis], sm_CalibrationAxisColors[axis], 2);
+            {
+                Color color = sm_CalibrationAxisColors[axis];
+                m_CalibrationOriginAxes[axis] = CreateCalibrationLine(names[axis] + " axis", color, 2);
+                m_CalibrationAxisLabels[2 * axis] = CreateCalibrationAxisLabel("+" + names[axis], color);
+                m_CalibrationAxisLabels[2 * axis + 1] = CreateCalibrationAxisLabel("-" + names[axis], color);
+            }
             m_CalibrationLocator = CreateCalibrationLine("Origin locator", new Color(1f, 0.78f, 0.26f), 3);
+        }
+
+        private TextMeshPro CreateCalibrationAxisLabel(string text, Color color)
+        {
+            var obj = new GameObject(text) { layer = gameObject.layer };
+            obj.transform.SetParent(m_CalibrationOrigin.transform, false);
+            var label = obj.AddComponent<TextMeshPro>();
+            label.text = text;
+            label.color = color;
+            label.fontSize = 1.8f;
+            label.alignment = TextAlignmentOptions.Center;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            if (m_CalibrationLabelMaterial == null)
+            {
+                var overlay = Resources.Load<Material>("Brushes/Basic/Transition/TransitionOverlayText");
+                m_CalibrationLabelMaterial = new Material(label.fontSharedMaterial) { shader = overlay.shader };
+                m_CalibrationLabelMaterial.renderQueue = (int)RenderQueue.Overlay + 1;
+                m_CalibrationLabelMaterial.SetColor(ShaderUtilities.ID_OutlineColor, Color.black);
+                m_CalibrationLabelMaterial.SetFloat(ShaderUtilities.ID_OutlineWidth, 0.14f);
+            }
+            label.fontSharedMaterial = m_CalibrationLabelMaterial;
+            label.renderer.shadowCastingMode = ShadowCastingMode.Off;
+            label.renderer.receiveShadows = false;
+            label.renderer.allowOcclusionWhenDynamic = false;
+            return label;
         }
 
         private LineRenderer CreateCalibrationLine(string label, Color color, int points)

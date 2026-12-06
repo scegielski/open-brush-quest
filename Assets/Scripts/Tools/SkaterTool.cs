@@ -51,6 +51,7 @@ namespace TiltBrush
         private (Transform Upper, Transform Forearm, Transform Hand) m_BackArm;
         private PhysicsMaterial m_WheelMaterial;
         private Vector3 m_Spawn;
+        private Vector3? m_SpawnDropInAnchor;
         private Vector3 m_Heading;
         private float m_Steering;
         private Vector2 m_Lean;
@@ -84,7 +85,10 @@ namespace TiltBrush
             ReadButtons(out m_RightPushHeld, out m_ExitHeld, out m_GrabTriggerHeld,
                 out m_LeftTriggerHeld, out m_FiftyFiftyHeld, out bool leftStick, out m_SkeletonButtonHeld);
             m_BothSticksHeld = leftStick && m_SkeletonButtonHeld;
-            LoadAnimationClips();
+            if (!IsAnimationTool)
+                LoadAnimationClips(SketchSurfacePanel.m_Instance?.GetToolOfType(ToolType.AnimationEditor) as SkaterTool);
+            else if (m_OlliePoseClip == null)
+                LoadAnimationClips();
             if (IsAnimationTool)
             {
                 m_Simulation = new GameObject("Animation preview");
@@ -96,9 +100,6 @@ namespace TiltBrush
 
             m_PendingSkeletonClick = 0f;
             StartCoroutine(SpawnAfterSplineCommit());
-            OutputWindowScript.m_Instance?.CreateInfoCardAtController(
-                InputManager.ControllerName.Brush, "Skater\nLeft stick steers. Grip slides or picks up the skater.\nHold right trigger to charge an ollie and release to pop.\nHold A to push on flats and decks and pump on ramps.\nB requests a 50–50. Right stick shapes a slash. Right click toggles bones. Both clicks toggle timing. Tap Skater again in Ramp Tools to change character. Y exits.",
-                alsoConsole: false);
         }
 
         private IEnumerator SpawnAfterSplineCommit()
@@ -130,7 +131,9 @@ namespace TiltBrush
             ReleaseRideEffects();
             m_TimingHud?.Dispose();
             m_TimingHud = null;
+            ReleaseRideReadout();
             ReleaseSkaterLocator();
+            EndSlam();
             ClearCopingStall();
             ReleaseSkaterXRay();
             ReleaseSkaterModel();
@@ -174,6 +177,8 @@ namespace TiltBrush
             m_DeckCopingHeard = false;
             m_RideNormal = Vector3.up;
             m_RideContactGrace = m_RimHangTime = m_DeckTransferTime = 0f;
+            m_RimRecoveryCooldown = m_SlamRecovery = m_TorsoHang = m_SidewaysSlide = 0f;
+            m_VelocityBeforeContact = Vector3.zero;
             ClearNaturalAirRotation();
             m_GrindStick = m_SlashControl = Vector2.zero;
             m_GrindStickWorld = Vector3.zero;
@@ -219,6 +224,8 @@ namespace TiltBrush
             }
 
             m_InputFrame = Time.frameCount;
+            if (m_SlamRoot != null)
+                return;
             UpdateGrab();
             ReadSteering();
             float speed = m_Body != null && !m_Body.isKinematic ? m_Body.linearVelocity.magnitude / RideMeter : 0f;
@@ -343,11 +350,14 @@ namespace TiltBrush
 
         private void PickUp(XRNode hand, Transform controller)
         {
+            ClearRideReadoutHistory();
             ClearCopingStall();
             ResetAir();
             ResetOllie();
             ResetPump();
             m_DeckTransferTime = m_RideContactGrace = m_RimHangTime = 0f;
+            m_TorsoHang = m_SidewaysSlide = 0f;
+            m_VelocityBeforeContact = Vector3.zero;
             ClearNaturalAirRotation();
             m_RideSupport = m_VertDropSurface = null;
             m_RideNormal = Vector3.up;
@@ -390,8 +400,12 @@ namespace TiltBrush
                 m_Model.localPosition = Vector3.zero;
             m_RidingFakie = false;
             ResetPump();
-            if (TrySetDropIn(position))
+            if (TryResolveDropInPerch(m_CopingRails, position, RideMeter,
+                out var rail, out var anchor))
+            {
+                SetDropInPerch(rail, anchor);
                 return;
+            }
             const float surfacePadding = 0.01f;
             float minimumY = m_FloorY + (0.09f + surfacePadding) * RideMeter;
             Vector3 probe = position + Vector3.up * (0.35f * RideMeter);
@@ -429,6 +443,7 @@ namespace TiltBrush
             CarouselFrameTiming.AttachToSkaterHud(m_TimingHud.Label);
             m_TimingHud.Label.gameObject.SetActive(m_ShowTimingHud);
             CreateSkaterLocator(head);
+            CreateRideReadout(head);
             TrTransform? startPose = App.Scene.SkaterStartPose;
             if (startPose.HasValue)
                 startPose = App.Scene.Pose * startPose.Value;
@@ -436,6 +451,8 @@ namespace TiltBrush
             m_Heading = Vector3.ProjectOnPlane(forward, Vector3.up).normalized;
             if (m_Heading == Vector3.zero)
                 m_Heading = Vector3.forward;
+            m_SpawnHeading = m_Heading;
+            m_SpawnDropInAnchor = App.Scene.SkaterStartDropIn ? startPose?.translation : null;
             m_Spawn = startPose?.translation ?? (head.position + m_Heading * (2f * kMeter));
             m_FloorY = App.ActiveCanvas.transform.TransformPoint(
                 0f, App.Scene.FloorHeightCanvasUnits, 0f).y;
@@ -469,6 +486,17 @@ namespace TiltBrush
             CreatePushDirectionArrow();
             CreateRideAudio(bodyObject);
             m_Model.rotation = Quaternion.LookRotation(m_Heading);
+            TrySpawnDropIn();
+        }
+
+        private bool TrySpawnDropIn()
+        {
+            if (m_SpawnDropInAnchor is not Vector3 position ||
+                !TryFindCopingNear(m_CopingRails, position, 0.12f * RideMeter, out var rail, out var anchor))
+                return false;
+
+            SetDropInPerch(rail, anchor);
+            return true;
         }
 
         internal static Scene CreatePhysicsScene() =>
@@ -614,6 +642,14 @@ namespace TiltBrush
                 m_SkatePhysics.ResetInterpolationPoses();
                 m_InterpolationResetFrame = Time.frameCount;
             }
+            if (m_SlamRoot != null)
+            {
+                AdvanceSlam(dt);
+                return;
+            }
+            m_RimRecoveryCooldown = Mathf.Max(0f, m_RimRecoveryCooldown - dt);
+            m_SlamRecovery = Mathf.Max(0f, m_SlamRecovery - dt);
+
             if (m_DropInReady)
             {
                 if (m_RequestedPush)
@@ -667,12 +703,14 @@ namespace TiltBrush
                 m_Body.position = m_Spawn;
                 m_Body.linearVelocity = Vector3.zero;
                 m_PushTime = 0f;
+                if (TrySpawnDropIn())
+                    return;
             }
 
             Vector3 velocity = m_Body.linearVelocity;
             bool grounded = UpdateRideContact(dt, out var hit);
             UpdateNaturalAirRotation(grounded, hit.normal, velocity);
-            if (RecoverRimHang(grounded, hit, velocity, dt))
+            if (RecoverRimHang(grounded, hit, velocity, dt) || CheckForSlam(grounded, hit, velocity, dt))
             {
                 m_RequestedPush = false;
                 m_SkatePhysics.Simulate(dt);
@@ -683,7 +721,8 @@ namespace TiltBrush
             bool onDeck = onRamp && IsDeckContact(hit.normal, hit.textureCoord2.x);
             bool onTransition = onRamp && !onDeck;
             bool activeInput = Time.frameCount - m_InputFrame <= 1;
-            if (!grounded || onTransition)
+            bool canPush = grounded && !onTransition && hit.normal.y >= 0.74f;
+            if (!canPush)
                 m_PushTime = 0f;
             if (grounded && m_VertDropSurface == null && m_PushTime <= 0f)
             {
@@ -717,8 +756,12 @@ namespace TiltBrush
             if (m_AirTime <= 0f && m_KickTurnTime <= 0f)
                 UpdateTileRoll(grounded, hit, velocity, dt);
             if ((grounded && TryRideOnObstacle(hit, velocity, dt)) ||
-                UpdateDeckCoping(onDeck, hit.collider, velocity, dt) || UpdateRampTricks(grounded, hit, velocity, dt))
+                UpdateDeckCoping(onDeck, hit.collider, velocity, dt) || UpdateRampTricks(grounded, hit, velocity, dt) ||
+                (grounded && TryTurnDownhill(hit, velocity, dt)))
             {
+                // The kinematic handoff starts on the same step as the ride releases the board.
+                if (UsesRockKeys && m_StallTime > 0f)
+                    AdvanceCopingStall(dt);
                 m_RollingSpeed = 0f;
                 m_RequestedPush = false;
                 m_SkatePhysics.Simulate(dt);
@@ -727,7 +770,7 @@ namespace TiltBrush
             m_RollingSpeed = grounded ? Vector3.ProjectOnPlane(velocity, hit.normal).magnitude : 0f;
             if (grounded)
             {
-                bool canAimPush = !onTransition && m_VertDropSurface == null &&
+                bool canAimPush = canPush && m_VertDropSurface == null &&
                     m_PushTime <= 0f && m_RollingSpeed < kPushSteerAtRest * RideMeter;
 
                 float turnRate = Mathf.Lerp(160f, 85f, velocity.magnitude / (7f * RideMeter));
@@ -748,13 +791,13 @@ namespace TiltBrush
                 }
                 Vector3 forward = RideFacing(hit.normal);
                 Vector3 tangent = Vector3.ProjectOnPlane(velocity, hit.normal);
-                Vector3 steered = !onTransition && m_PushTime <= 0f &&
+                Vector3 steered = canPush && m_PushTime <= 0f &&
                     tangent.magnitude < kPushSteerAtRest * RideMeter && activeInput && m_SteeringStrength > 0f
                     ? (m_RidingFakie ? -forward : forward) * tangent.magnitude
-                    : RedirectRollingVelocity(tangent, forward, dt);
+                    : RedirectRollingVelocity(tangent, forward, dt * SidewaysSteeringGrip(hit.normal, tangent, forward));
                 m_Body.AddForce(steered - tangent, ForceMode.VelocityChange);
                 m_Body.AddForce(-tangent * 0.065f, ForceMode.Acceleration);
-                if (!onTransition)
+                if (canPush)
                     AdvancePush(activeInput, forward, steered, hit, dt);
             }
             m_RequestedPush = false;
@@ -800,6 +843,13 @@ namespace TiltBrush
                 return;
 
             InterpolateSkaterForRender();
+            if (m_SlamRoot != null)
+            {
+                UpdateSlamPose();
+                UpdateRideReadout();
+                UpdateRideAudio();
+                return;
+            }
             // Rigidbody interpolation renders between the previous and current fixed states.
             // Sample the procedural pose at the same time without changing the trick timers.
             float sinceStep = (float)(Time.timeAsDouble - Time.fixedTimeAsDouble);
@@ -827,7 +877,10 @@ namespace TiltBrush
             if (m_GrabHand.HasValue)
             {
                 Carry(m_GrabController);
-                m_Model.SetPositionAndRotation(m_Body.position, m_CarryRotation);
+                var held = TrTransform.TR(m_Body.position, m_CarryRotation);
+                if (TryResolveDropInPerch(m_CopingRails, held.translation, RideMeter, out _, out var anchor))
+                    held = DropInPerchPose(anchor, RideMeter);
+                m_Model.SetPositionAndRotation(held.translation, held.rotation);
             }
             else if (m_AirTime > 0f)
                 m_Model.rotation = AirBoardRotation();
@@ -842,7 +895,7 @@ namespace TiltBrush
             else if (m_DropInReady)
                 m_Model.rotation = DropInPerchRotation();
             else if (m_DropInTime > 0f)
-                m_Model.rotation = DropInRotation();
+                m_Model.rotation = DropInRotation(RenderElapsed(m_DropInTime));
             else if (m_DeckTransferTime > 0f)
                 m_Model.rotation = DeckTransferRotation();
             else if (m_NaturalAirRotation is Quaternion heldRotation)
@@ -876,6 +929,7 @@ namespace TiltBrush
             UpdateSkaterXRay();
             UpdateSkaterLocator();
             UpdatePushDirectionArrow();
+            UpdateRideReadout();
             UpdateRideAudio();
         }
 
@@ -952,31 +1006,54 @@ namespace TiltBrush
             float extension = PosingAir ? tuck * Mathf.Lerp(0.52f, 1.15f, AirPoseIntensityValue) : 0f;
             float charge = OlliePoseCharge;
             float chargeCrouch = charge > 0f ? Mathf.Lerp(0.20f, 0.82f, charge / kOllieMaxCharge) : 0f;
+            bool posingStall = m_EditingAnimation ? PreviewingCopingStall : m_StallTime > 0f;
             float pump = m_EditingAnimation ? chargeCrouch :
-                m_DropInReady || m_StallTime > 0f ? 0.55f : m_GrindRail != null ? 0.55f * RollOnGrindBlend :
+                m_DropInReady ? 0.55f : m_GrindRail != null ? 0.55f * RollOnGrindBlend :
                 Mathf.Max(Mathf.Max(m_PumpPose, m_SlidePose * 0.62f), chargeCrouch);
+            bool rockPreview = m_EditingAnimation && m_SelectedAnimation == SkaterAnimation.RockToFakie;
+            bool rockHandoff = rockPreview || (!m_EditingAnimation && posingStall && UsesRockKeys);
+            float rockStart = rockHandoff ? m_RockToFakiePoseClip.Start : 0f;
+            Vector2 rockBlend = rockHandoff ? m_RockToFakiePoseClip.RockBlendTiming : Vector2.zero;
+            float rockElapsed = rockPreview ? m_AnimationEditorClock - rockStart + rockBlend.x : RenderElapsed(m_StallTime);
+            float rockDuration = rockHandoff ? m_RockToFakiePoseClip.Duration - rockStart : 0f;
+            if (posingStall)
+                pump = Mathf.Lerp(pump, 0.55f, rockHandoff ? RockKeyWeight(rockElapsed, rockDuration, rockBlend)
+                    : m_EditingAnimation ? PreviewContextKeyWeight : 1f);
             pump *= 1f - tuck;
             float stride = Mathf.Sin(Mathf.PI * pushProgress) * (1f - tuck);
             float baseCrouch = 1f - Mathf.Max(tuck, pump);
-            float stance = Mathf.Lerp(1f, -1f, m_EditingAnimation ? 0f : m_FakiePose);
+            float gazeFakie = m_EditingAnimation ? 0f : m_FakiePose;
             bool switchPush = pushProgress > 0f && m_PushSwitch;
             bool poseFakie = !m_EditingAnimation && (pushProgress > 0f ? switchPush : m_RidingFakie);
+            var stallMove = m_EditingAnimation ? PreviewCopingMove : m_StallMove;
+            if (posingStall && stallMove != CopingMove.AxleStall)
+            {
+                float phase = m_EditingAnimation ? m_AnimationEditorTime : StallProgress;
+                float turn = rockHandoff ? RockExitWeight(rockElapsed, rockDuration, rockBlend)
+                    : stallMove == CopingMove.RockToFakie && m_EditingAnimation ? 0f
+                    : Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.63f, 1f, phase));
+                gazeFakie = stallMove == CopingMove.TailStall ? 1f - turn : turn;
+                poseFakie = gazeFakie >= 0.5f;
+            }
+
+            float stance = Mathf.Lerp(1f, -1f, gazeFakie);
             Vector3 travel = poseFakie ? Vector3.back : Vector3.forward;
             m_PosePushProgress = pushProgress;
-            m_PoseSwitch = poseFakie;
+            m_PoseSwitchPush = switchPush;
             m_IdlePoseAvailable = m_RideSupport != null && !m_GrabHand.HasValue && m_OllieTime <= 0f &&
                 m_AirTime <= 0f && m_GrindRail == null && m_KickTurnTime <= 0f && m_StallTime <= 0f &&
                 !m_DropInReady && m_DropInTime <= 0f && m_DeckTransferTime <= 0f && m_SlidePose < 0.10f;
             bool idleMotion = m_EditingAnimation ? m_SelectedAnimation == SkaterAnimation.Idle
                 : m_IdlePoseAvailable && pushProgress <= 0f && charge <= 0f && m_OllieLanding <= 0f;
             Vector2 lean = m_EditingAnimation ? Vector2.zero : m_Lean * 0.40f;
-            float leanAcrossDeck = BoardLocalLean(lean.x, poseFakie);
+            float weightDirection = rockHandoff ? stance : travel.z;
+            float leanAcrossDeck = lean.x * weightDirection;
             float alignment = PushFootAlignment(pushProgress);
             float upright = (1f - Mathf.Max(Mathf.Max(tuck, pump), stride)) * (1f - OllieLandingWeight());
             m_Pelvis.localPosition = new Vector3(0.07f + 0.13f * leanAcrossDeck,
                 0.77f - kDeckVisualHeightShift - 0.052f * baseCrouch - 0.075f * stride + 0.045f * upright,
                 -0.055f * stance + 0.09f * lean.y);
-            m_Pelvis.localPosition -= travel * (0.064f * upright);
+            m_Pelvis.localPosition -= Vector3.forward * (0.064f * upright * weightDirection);
             float rolling = m_EditingAnimation ? 0f : m_RollingSpeed / RideMeter;
             float rollingMotion = Mathf.InverseLerp(0.18f, 1.15f, rolling);
             float idleRide = upright * (idleMotion ? Mathf.Lerp(0.48f, 1f, rollingMotion) : rollingMotion) * (1f - alignment);
@@ -1044,9 +1121,9 @@ namespace TiltBrush
                 m_FrontShoe.localPosition += OlliePoseStrength * OllieFootOffset(OllieProgress, noseIsFront, OlliePoseDirection);
                 m_PushShoe.localPosition += OlliePoseStrength * OllieFootOffset(OllieProgress, !noseIsFront, OlliePoseDirection);
             }
-            float footYaw = -28f * stance;
+            const float footYaw = -28f;
             float frontAlignment = alignment * (switchPush ? 1f : 0.75f);
-            float backAlignment = alignment * (switchPush ? 0.75f : 1f);
+            float backAlignment = switchPush ? 0f : alignment;
             var toeTilt = Quaternion.AngleAxis(heelLift, Vector3.Cross(Vector3.up, travel));
             m_FrontShoe.localRotation = (switchPush ? toeTilt : Quaternion.identity) *
                 Quaternion.Euler(0f, Mathf.LerpAngle(footYaw, 90f * travel.z, frontAlignment), 0f);
@@ -1068,10 +1145,11 @@ namespace TiltBrush
             float swing = alignment * Mathf.Lerp(-0.13f, 0.14f, Mathf.InverseLerp(0.30f, 0.71f, pushProgress));
             Vector3 armSwing = travel * (switchPush ? -swing : swing);
             Vector3 counterbalance = Vector3.left * (0.13f * leanAcrossDeck * upright);
-            armSwing += travel * (0.027f * sway) + Vector3.up * (0.012f * sway);
+            armSwing += Vector3.forward * (0.027f * sway * weightDirection) + Vector3.up * (0.012f * sway);
             PoseArm(m_FrontArm, 1f, stride, tuck, extension, armSwing + counterbalance);
             PoseArm(m_BackArm, -1f, stride, tuck, extension, -armSwing + counterbalance);
-            PosePunkAvatar(frontAlignment, backAlignment, travel, heelLift, switchPush, bodyRoll, pelvisEdit.Position, torsoEdit);
+            PosePunkAvatar(frontAlignment, backAlignment, travel, gazeFakie, heelLift, switchPush, bodyRoll,
+                pelvisEdit.Position, torsoEdit);
         }
 
         private void PoseArm((Transform Upper, Transform Forearm, Transform Hand) arm, float side,

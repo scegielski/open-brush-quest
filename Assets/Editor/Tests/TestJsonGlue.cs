@@ -100,12 +100,35 @@ namespace TiltBrush
         public void SkaterStartPoseRoundTripsAndIsOptional()
         {
             var pose = TrTransform.TR(new Vector3(5, 2, -3), Quaternion.Euler(0, 132, 0));
-            var metadata = Deserialize<SketchMetadata>(Serialize(new SketchMetadata { SkaterStartPose = pose }));
+            var metadata = Deserialize<SketchMetadata>(Serialize(new SketchMetadata
+                { SkaterStartPose = pose, SkaterStartDropIn = true }));
 
             Assert.That(metadata.SkaterStartPose, Is.Not.Null);
             AssertAlmostEqual(pose, metadata.SkaterStartPose.Value);
+            Assert.That(metadata.SkaterStartDropIn, Is.True);
+            var ordinary = Serialize(new SketchMetadata { SkaterStartPose = pose });
+            Assert.That(Deserialize<SketchMetadata>(ordinary).SkaterStartDropIn, Is.False);
+            Assert.That(ordinary, Does.Not.Contain(nameof(SketchMetadata.SkaterStartDropIn)));
             Assert.That(Deserialize<SketchMetadata>("{}").SkaterStartPose, Is.Null);
             Assert.That(Serialize(new SketchMetadata()), Does.Not.Contain(nameof(SketchMetadata.SkaterStartPose)));
+        }
+
+        [Test]
+        public void AnimationPlacementRoundTripsWithTheSketch()
+        {
+            var panel = TrTransform.TRS(new Vector3(-2f, 3f, 4f), Quaternion.Euler(12f, 42f, 1f), 1.2f);
+            var skater = TrTransform.TRS(new Vector3(6f, -1f, 2f), Quaternion.Euler(0f, 80f, 0f), 0.65f);
+            var metadata = Deserialize<SketchMetadata>(Serialize(new SketchMetadata
+            {
+                AnimationPlacement = new AnimationEditorPlacement { Panel = panel, PanelWidth = 8f, PanelHeight = 4.8f, Skater = skater },
+            }));
+            var placement = metadata.AnimationPlacement.Value;
+            AssertAlmostEqual(panel, placement.Panel.Value);
+            AssertAlmostEqual(skater, placement.Skater.Value);
+            Assert.That(placement.PanelWidth, Is.EqualTo(8f));
+            Assert.That(placement.PanelHeight, Is.EqualTo(4.8f));
+            Assert.That(Deserialize<SketchMetadata>("{}").AnimationPlacement, Is.Null);
+            Assert.That(Serialize(new SketchMetadata()), Does.Not.Contain(nameof(SketchMetadata.AnimationPlacement)));
         }
 
         [Test]

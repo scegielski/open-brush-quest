@@ -15,6 +15,36 @@ namespace TiltBrush
         private const BindingFlags kInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
         [Test]
+        public void AnimationStageKeepsGripPlacementWhenEditorReopens()
+        {
+            var root = new GameObject("Animation stage test");
+            root.SetActive(false);
+            try
+            {
+                var tool = root.AddComponent<SkaterTool>();
+                var initialize = typeof(SkaterTool).GetMethod("InitializeAnimationStage", kInstance);
+                var stage = typeof(SkaterTool).GetField("m_AnimationStage", kInstance);
+                initialize.Invoke(tool, new object[] { Vector3.zero, Vector3.forward });
+                var initial = (TrTransform)stage.GetValue(tool);
+                var adjusted = SkaterTool.AdjustAnimationStage(initial,
+                    (Vector3.left * 2f, Vector3.right * 2f),
+                    (new Vector3(3f, 1f, -3f), new Vector3(3f, 1f, 3f)),
+                    initial.rotation);
+                stage.SetValue(tool, adjusted);
+
+                initialize.Invoke(tool, new object[] { Vector3.one * 4f, Vector3.left });
+                var reopened = (TrTransform)stage.GetValue(tool);
+                Assert.That(reopened.translation, Is.EqualTo(adjusted.translation));
+                Assert.That(reopened.rotation, Is.EqualTo(adjusted.rotation));
+                Assert.That(reopened.scale, Is.EqualTo(adjusted.scale));
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        [Test]
         public void SkaterStartQuarterTurnsKeepTheBoardPosition()
         {
             var start = TrTransform.TRS(new Vector3(2f, 3f, 4f), Quaternion.Euler(20f, 35f, -10f), 0.5f);
@@ -76,6 +106,171 @@ namespace TiltBrush
                 Object.Destroy(hand);
             }
 
+            yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
+        public IEnumerator AnimationHandlesMoveAndRotateTogetherAroundTheirCentroid()
+        {
+            yield return new EnterPlayMode();
+            var root = new GameObject("Animation selection test");
+            root.SetActive(false);
+            var hand = new GameObject("Left controller");
+            var tool = root.AddComponent<SkaterTool>();
+            var type = typeof(SkaterTool);
+            try
+            {
+                type.GetMethod("CreateModel", kInstance).Invoke(tool, new object[] { root.transform });
+                type.GetField("m_OlliePoseClip", kInstance).SetValue(tool, new SkaterPoseClip());
+                type.GetField("m_EditingAnimation", kInstance).SetValue(tool, true);
+                type.GetField("m_AnimationStage", kInstance).SetValue(tool, TrTransform.identity);
+                var pose = type.GetMethod("PoseAnimationPreview", kInstance);
+                pose.Invoke(tool, null);
+
+                var targets = new[] { SkaterPoseTarget.Pelvis, SkaterPoseTarget.Torso };
+                var toggle = type.GetMethod("ToggleAnimationHandle", kInstance);
+                var center = type.GetMethod("AnimationSelectionCenter", kInstance);
+                var position = type.GetMethod("AnimationTargetPosition", kInstance);
+                Vector3 Position(SkaterPoseTarget target) =>
+                    (Vector3)position.Invoke(tool, new object[] { target });
+                Vector3 pivot = (Position(targets[0]) + Position(targets[1])) * 0.5f;
+
+                tool.SelectAnimationHandles();
+                Assert.That(tool.AnimationStatus.Selecting, Is.True);
+                foreach (var target in targets)
+                    toggle.Invoke(tool, new object[] { target });
+                Assert.That((Vector3)center.Invoke(tool, null), Is.EqualTo(pivot));
+
+                var capture = type.GetMethod("CaptureAnimationEdit", kInstance);
+                var start = type.GetField("m_AnimationDragStart", kInstance);
+                var arm = type.GetMethod("BeginAnimationGroupDrag", kInstance);
+                var apply = type.GetMethod("ApplyAnimationGroupDrag", kInstance);
+                var finish = type.GetMethod("FinishAnimationDrag", kInstance);
+                type.GetField("m_AnimationDragPivot", kInstance).SetValue(tool, pivot);
+                type.GetField("m_AnimationEditorStartRotation", kInstance).SetValue(tool, Quaternion.identity);
+
+                void Begin()
+                {
+                    start.SetValue(tool, capture.Invoke(tool, null));
+                    arm.Invoke(tool, null);
+                }
+
+                tool.SetAnimationRotate(false);
+                Assert.That(tool.AnimationStatus.Selecting, Is.False);
+                Vector3 originalTorso = Position(targets[1]);
+                var translation = new Vector3(0.35f, 0f, 0.4f);
+                Begin();
+                hand.transform.position = translation;
+                apply.Invoke(tool, new object[] { hand.transform });
+                finish.Invoke(tool, null);
+                pose.Invoke(tool, null);
+                Assert.That(Vector3.Distance((Vector3)center.Invoke(tool, null), pivot + translation), Is.LessThan(0.005f));
+                Assert.That(Vector3.Distance(Position(targets[1]), originalTorso + translation), Is.LessThan(0.005f));
+                tool.UndoAnimationEdit();
+                pose.Invoke(tool, null);
+                Assert.That(tool.AnimationEditActions.Undo, Is.False);
+                Assert.That(Vector3.Distance((Vector3)center.Invoke(tool, null), pivot), Is.LessThan(0.005f));
+
+                type.GetField("m_AnimationEditorRotate", kInstance).SetValue(tool, true);
+                Quaternion rotation = Quaternion.AngleAxis(20f, Vector3.forward);
+                Begin();
+                hand.transform.rotation = rotation;
+                apply.Invoke(tool, new object[] { hand.transform });
+                finish.Invoke(tool, null);
+                pose.Invoke(tool, null);
+                Assert.That(Vector3.Distance(Position(targets[1]), pivot + rotation * (originalTorso - pivot)), Is.LessThan(0.005f));
+                Assert.That(Vector3.Distance((Vector3)center.Invoke(tool, null), pivot), Is.LessThan(0.005f));
+
+                toggle.Invoke(tool, new object[] { targets[1] });
+                Assert.That((Vector3)center.Invoke(tool, null), Is.EqualTo(Position(targets[0])));
+            }
+            finally
+            {
+                type.GetMethod("ReleaseSkaterModel", kInstance).Invoke(tool, null);
+                Object.Destroy(root);
+                Object.Destroy(hand);
+            }
+            yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
+        public IEnumerator FakieTurnsTheHeadWhileKeepingTheRegularFootStance()
+        {
+            yield return new EnterPlayMode();
+            var root = new GameObject("Stance test");
+            root.SetActive(false);
+            var tool = root.AddComponent<SkaterTool>();
+            var type = typeof(SkaterTool);
+            try
+            {
+                type.GetMethod("CreateModel", kInstance).Invoke(tool, new object[] { root.transform });
+                var head = (Transform)type.GetField("m_AvatarHead", kInstance).GetValue(tool);
+                Assert.That(head, Is.Not.Null);
+                var front = type.GetField("m_AvatarFrontLeg", kInstance).GetValue(tool);
+                var back = type.GetField("m_AvatarBackLeg", kInstance).GetValue(tool);
+                var end = front.GetType().GetField("m_End", kInstance);
+                var frontFoot = (Transform)end.GetValue(front);
+                var backFoot = (Transform)end.GetValue(back);
+                var pose = type.GetMethod("PoseRider", kInstance);
+                pose.Invoke(tool, new object[] { 0f });
+                var headRegular = head.rotation;
+                var frontRegular = frontFoot.rotation;
+                var backRegular = backFoot.rotation;
+                var frontShoe = (Transform)type.GetField("m_FrontShoe", kInstance).GetValue(tool);
+                var backShoe = (Transform)type.GetField("m_PushShoe", kInstance).GetValue(tool);
+                var frontPosition = frontShoe.localPosition;
+                var backPosition = backShoe.localPosition;
+
+                type.GetField("m_RidingFakie", kInstance).SetValue(tool, true);
+                type.GetField("m_FakiePose", kInstance).SetValue(tool, 1f);
+                pose.Invoke(tool, new object[] { 0f });
+                Assert.That(Quaternion.Angle(head.rotation, headRegular), Is.GreaterThan(150f));
+                Assert.That(Quaternion.Angle(frontFoot.rotation, frontRegular), Is.LessThan(0.1f));
+                Assert.That(Quaternion.Angle(backFoot.rotation, backRegular), Is.LessThan(0.1f));
+                Assert.That(frontShoe.localPosition, Is.EqualTo(frontPosition));
+                Assert.That(backShoe.localPosition, Is.EqualTo(backPosition));
+            }
+            finally
+            {
+                type.GetMethod("ReleaseSkaterXRay", kInstance).Invoke(tool, null);
+                type.GetMethod("ReleaseSkaterModel", kInstance).Invoke(tool, null);
+                Object.Destroy(root);
+            }
+            yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
+        public IEnumerator AnimationCopingRendersAsOpaqueGeometry()
+        {
+            yield return new EnterPlayMode();
+            var editor = new GameObject("Coping reference test");
+            editor.SetActive(false);
+            var stage = new GameObject("Reference visuals");
+            var tool = editor.AddComponent<SkaterTool>();
+            var type = typeof(SkaterTool);
+            try
+            {
+                type.GetField("m_AnimationEditorVisuals", kInstance).SetValue(tool, stage);
+                type.GetField("m_AnimationStage", kInstance).SetValue(tool, TrTransform.identity);
+                type.GetField("m_EditingAnimation", kInstance).SetValue(tool, true);
+                type.GetField("m_SelectedAnimation", kInstance).SetValue(tool, SkaterAnimation.TailTap);
+                type.GetMethod("CreateAnimationCopingReference", kInstance).Invoke(tool, null);
+                type.GetMethod("UpdateAnimationCopingReference", kInstance).Invoke(tool, null);
+
+                var renderer = stage.GetComponentInChildren<MeshRenderer>();
+                Assert.That(renderer, Is.Not.Null);
+                var material = renderer.sharedMaterial;
+                Assert.That(material.GetTag("RenderType", false), Is.EqualTo("Opaque"));
+                Assert.That(material.renderQueue, Is.EqualTo((int)UnityEngine.Rendering.RenderQueue.Geometry));
+                Assert.That(material.color.a, Is.EqualTo(1f));
+                Assert.That(material.GetFloat("_SkaterZWrite"), Is.EqualTo(1f));
+            }
+            finally
+            {
+                Object.Destroy((Material)type.GetField("m_AnimationCopingMaterial", kInstance).GetValue(tool));
+                Object.Destroy(stage);
+                Object.Destroy(editor);
+            }
             yield return new ExitPlayMode();
         }
 

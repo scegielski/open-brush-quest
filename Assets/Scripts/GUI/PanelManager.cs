@@ -325,7 +325,6 @@ namespace TiltBrush
         private PanelAvailabilityMode m_PanelAvailabilityMode;
         private bool m_UseMobileRampCarousel;
         private PanelData m_AnimationEditorPanel;
-        private bool m_AnimationPanelPlaced;
         private BasePanel.PanelType m_MobileUpperToolsPanel = BasePanel.PanelType.Spline;
         private BasePanel.PanelType m_MobileBrushSettingsPanel = BasePanel.PanelType.TransitionSettings;
 
@@ -895,6 +894,10 @@ namespace TiltBrush
         internal bool IsAnimationPanelBeingGrabbed =>
             SketchControlsScript.m_Instance?.CurrentGrabWidget is PanelWidget { IsAnimationEditorWindow: true };
 
+        internal PanelWidget VisibleAnimationWindow =>
+            m_AnimationEditorPanel?.m_Widget is PanelWidget window && window.Showing && window.gameObject.activeInHierarchy
+                ? window : null;
+
         internal void ShowAnimationEditorPanel()
         {
             var data = m_AnimationEditorPanel;
@@ -905,7 +908,16 @@ namespace TiltBrush
 
             data.m_Panel.m_Fixed = false;
             data.m_Panel.VerifyStateForFloating();
-            if (!m_AnimationPanelPlaced)
+            var placement = App.Scene.AnimationPlacement.GetValueOrDefault();
+            var panel = (AnimationEditorPanel)data.m_Panel;
+            panel.RestoreWindowDimensions(new Vector2(placement.PanelWidth, placement.PanelHeight));
+            if (placement.Panel is TrTransform saved)
+            {
+                var pose = App.Scene.Pose * saved;
+                panel.transform.SetPositionAndRotation(pose.translation, pose.rotation);
+                data.m_Widget.SetSignedWidgetSize(pose.scale);
+            }
+            else
             {
                 var head = ViewpointScript.m_Instance != null ? ViewpointScript.Head : null;
                 if (head == null)
@@ -914,10 +926,11 @@ namespace TiltBrush
                 if (forward == Vector3.zero)
                     forward = Vector3.forward;
                 Vector3 right = Vector3.Cross(Vector3.up, forward);
-                Vector3 aim = 0.56f * forward + 0.34f * right;
+                Vector3 aim = 0.74f * forward + 0.31f * right;
                 Vector3 offset = (aim - 0.26f * Vector3.up) * App.METERS_TO_UNITS;
-                data.m_Panel.transform.SetPositionAndRotation(head.position + offset, Quaternion.LookRotation(aim));
-                m_AnimationPanelPlaced = true;
+                panel.transform.SetPositionAndRotation(head.position + offset, Quaternion.LookRotation(aim));
+                data.m_Widget.SetSignedWidgetSize(1f);
+                panel.StorePlacement(data.m_Widget.GetSignedWidgetSize());
             }
 
             // Reopen where the user left the window and keep its chosen size.

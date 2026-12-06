@@ -688,6 +688,7 @@ namespace TiltBrush
         {
             Destroy(m_CalibrationOrigin);
             Destroy(m_CalibrationOriginMaterial);
+            Destroy(m_CalibrationLabelMaterial);
             App.Scene.MainCanvas.PoseChanged -= OnPoseChanged;
         }
 

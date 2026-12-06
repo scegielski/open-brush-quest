@@ -177,10 +177,12 @@ namespace TiltBrush
                 return;
 
             float currentTime = m_AnimationEditorTime;
+            float currentClock = m_AnimationEditorClock;
             CaptureOnionKey(m_PreviousOnionPose, previous);
             CaptureOnionKey(m_NextOnionPose, next);
             m_AnimationEditorFrame = current;
             m_AnimationEditorTime = currentTime;
+            m_AnimationEditorClock = currentClock;
             m_OnionSource = key;
         }
 
@@ -192,6 +194,7 @@ namespace TiltBrush
                 return;
 
             m_AnimationEditorFrame = key;
+            m_AnimationEditorClock = SelectedPoseClip.KeySeconds(key);
             m_AnimationEditorTime = SelectedPoseClip.KeyPhase(key);
             PoseAnimationPreview();
             onion.Capture(m_Model);
